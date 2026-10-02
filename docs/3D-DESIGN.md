@@ -49,14 +49,20 @@ architect supplies them:
 
 ### Residences and the plans
 
-The inventory's codes keep their meaning; `packages/types/src/building.ts` places each on the plan nearest in
-kind and size (the admin can still override a residence's position, and is offered exactly these volumes):
+Each floor's volumes are lettered left to right as the opening view sees them (the camera on the south-west
+street corner, the same angle a floor opens at), so the labels read A, B, C… across the screen.
+`packages/types/src/building.ts` declares them and `site.test.ts` holds them to that order. A residence takes
+the volume of its letter; the admin can pin any residence to another volume (`modelSlot`) and is offered exactly
+these:
 
-| Floors | Code → plan |
+| Floors | Volume, left to right |
 | --- | --- |
-| Ground | A west 1-bed (70 m²) · B east 1-bed (81 m²) · C north-west (122 m²) · D north-east (134 m²) |
-| 1–3 | A west (70 m²) · B east, south of centre (71 m²) · C east, north of centre (81 m²) · D south-east (130 m²) · E north-east (134 m²) · F south-west (140 m²) · G north-west (122 m²) |
-| 4 | PH-A south-east (174 m²) · PH-B north-east (224 m²) · PH-C west and south (376 m²) |
+| Ground | A north-west (122 m²) · B west 1-bed (70 m²) · C north-east (134 m²) · D east 1-bed (81 m²) |
+| 1–3 | A north-west (122 m²) · B west (70 m²) · C south-west (140 m²) · D north-east (134 m²) · E east, north of centre (81 m²) · F east, south of centre (71 m²) · G south-east (130 m²) |
+| 4 | PH-A west and south (376 m²) · PH-B north-east (224 m²) · PH-C south-east (174 m²) |
+
+Production's ground floor is coded B–E, so those four are pinned B→A, C→B, D→C, E→D
+(`docs/ops/3d-left-to-right.sql`).
 
 The areas in brackets are the plans'. The inventory's own areas differ by a few square metres in places, and
 the plans draw fourteen basement bays against twenty-eight residences; both are questions for the sales team,

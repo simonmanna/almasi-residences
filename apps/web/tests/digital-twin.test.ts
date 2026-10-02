@@ -61,17 +61,17 @@ describe('3D design data', () => {
   });
 
   it('sets a typical layout on the residence floor, facing the way its home does', () => {
-    const west = sceneFor({ code: 'A2', floorLevel: 2, modelSlot: null, type: 'one-bedroom', bedrooms: 1 }).scene;
+    const west = sceneFor({ code: 'B2', floorLevel: 2, modelSlot: null, type: 'one-bedroom', bedrooms: 1 }).scene;
     expect(west.level).toBe(2);
     expect(west.yaw).toBeCloseTo(-Math.PI / 2);
-    const east = sceneFor({ code: 'B3', floorLevel: 3, modelSlot: null, type: 'one-bedroom', bedrooms: 1 }).scene;
+    const east = sceneFor({ code: 'F3', floorLevel: 3, modelSlot: null, type: 'one-bedroom', bedrooms: 1 }).scene;
     expect(east.yaw).toBeCloseTo(Math.PI / 2);
-    const street = sceneFor({ code: 'D1', floorLevel: 1, modelSlot: null, type: 'two-bedroom', bedrooms: 2 }).scene;
+    const street = sceneFor({ code: 'G1', floorLevel: 1, modelSlot: null, type: 'two-bedroom', bedrooms: 2 }).scene;
     expect(street.yaw).toBe(0);
-    const north = sceneFor({ code: 'E1', floorLevel: 1, modelSlot: null, type: 'two-bedroom', bedrooms: 2 }).scene;
+    const north = sceneFor({ code: 'D1', floorLevel: 1, modelSlot: null, type: 'two-bedroom', bedrooms: 2 }).scene;
     expect(north.yaw).toBeCloseTo(Math.PI);
     // The admin's chosen position wins over the code, and moves the interior with it.
-    const moved = sceneFor({ code: 'X9', floorLevel: 1, modelSlot: 'E', type: 'two-bedroom', bedrooms: 2 }).scene;
+    const moved = sceneFor({ code: 'X9', floorLevel: 1, modelSlot: 'D', type: 'two-bedroom', bedrooms: 2 }).scene;
     expect(sceneKey(moved)).toBe(sceneKey(north));
     expect(sceneKey(west)).not.toBe(sceneKey(east));
   });

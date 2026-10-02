@@ -14,7 +14,31 @@ describe('copy tokens', () => {
 describe('3D placement', () => {
   it('derives a volume from the code', () => {
     expect(resolveModelSlot('A2', 2)?.key).toBe('A');
-    expect(resolveModelSlot('PH-C', 4)?.volumes).toHaveLength(4);
+    expect(resolveModelSlot('PH-A', 4)?.volumes).toHaveLength(4);
+  });
+  it('letters each floor left to right as the opening view sees it', () => {
+    // The opening shot ('exterior' in apps/web/lib/digital-twin.ts): camera on the south-west street corner.
+    const cam = { x: -33, z: 59 };
+    const f = { x: 33, z: -57 };
+    const screenX = (rects: readonly (readonly number[])[]) => {
+      let a = 0, x = 0, z = 0;
+      for (const [x0 = 0, z0 = 0, x1 = 0, z1 = 0] of rects) {
+        const s = (x1 - x0) * (z1 - z0);
+        a += s;
+        x += (s * (x0 + x1)) / 2;
+        z += (s * (z0 + z1)) / 2;
+      }
+      const dx = x / a - cam.x;
+      const dz = z / a - cam.z;
+      return (dx * -f.z + dz * f.x) / (dx * f.x + dz * f.z);
+    };
+    for (const level of [0, 1, 4]) {
+      const slots = modelSlotsForLevel(level);
+      const byScreen = [...slots]
+        .sort((p, q) => screenX(p.volumes.map((v) => v.rect)) - screenX(q.volumes.map((v) => v.rect)))
+        .map((s) => s.key);
+      expect(byScreen, `level ${level}`).toEqual(slots.map((s) => s.key).sort());
+    }
   });
   it('lets the admin place a code the model does not know', () => {
     expect(isPlacedInModel('Z9', 2)).toBe(false);

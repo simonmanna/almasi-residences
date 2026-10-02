@@ -66,39 +66,44 @@ const SOUTH_EAST = [planRect(10.35, -0.1, 22.8, 6.7), planRect(13.85, 6.7, 22.8,
 const SOUTH_WEST = [planRect(-2.55, -0.1, 10.35, 6.7), planRect(-2.55, 6.7, 6.85, 9.6)] as const;
 
 /**
+ * The letters run left to right as the opening view sees each floor (the camera
+ * on the south-west street corner, the same angle a floor opens at): A is the
+ * leftmost volume, then B, C… A test holds them to that order.
+ */
+
+/**
  * Levels 1–3 share one plan: two-bedroom homes on the four corners, one-bedroom
- * homes on the west and east faces between them. Each letter keeps the kind of
- * home the inventory gives it, nearest in size to the plan it stands on.
+ * homes on the west and east faces between them.
  */
 const TYPICAL: readonly ModelSlot[] = [
-  slot('A', 'West, one bedroom', WEST),
-  slot('B', 'East, one bedroom, south of centre', EAST_MID),
-  slot('C', 'East, one bedroom, north of centre', EAST),
-  slot('D', 'South-east corner', ...SOUTH_EAST),
-  slot('E', 'North-east corner', ...NORTH_EAST),
-  slot('F', 'South-west corner', ...SOUTH_WEST),
-  slot('G', 'North-west corner', ...NORTH_WEST),
+  slot('A', 'North-west corner', ...NORTH_WEST),
+  slot('B', 'West, one bedroom', WEST),
+  slot('C', 'South-west corner', ...SOUTH_WEST),
+  slot('D', 'North-east corner', ...NORTH_EAST),
+  slot('E', 'East, one bedroom, north of centre', EAST),
+  slot('F', 'East, one bedroom, south of centre', EAST_MID),
+  slot('G', 'South-east corner', ...SOUTH_EAST),
 ];
 
 /** The ground floor gives its street side to reception, co-working and the pool, so it holds four. */
 const GROUND: readonly ModelSlot[] = [
-  slot('A', 'West, one bedroom', WEST),
-  slot('B', 'East, one bedroom', EAST),
-  slot('C', 'North-west corner', ...NORTH_WEST),
-  slot('D', 'North-east corner', ...NORTH_EAST),
+  slot('A', 'North-west corner', ...NORTH_WEST),
+  slot('B', 'West, one bedroom', WEST),
+  slot('C', 'North-east corner', ...NORTH_EAST),
+  slot('D', 'East, one bedroom', EAST),
 ];
 
 const PENTHOUSE: readonly ModelSlot[] = [
-  slot('PH-A', 'Penthouse, south-east', planRect(12.7, -0.1, 22.8, 6.7), planRect(13.85, 6.7, 23.2, 14.25)),
-  slot('PH-B', 'Penthouse, north-east', planRect(13.85, 14.25, 23.2, 24.9), planRect(10.4, 24.9, 25.2, 29.8)),
   slot(
-    'PH-C',
+    'PH-A',
     'Penthouse, west and south',
     planRect(-2.55, 6.7, 6.85, 20.4),
     planRect(-2.55, -0.1, 12.7, 6.7),
     planRect(-2.12, 20.4, 5.2, 24.9),
     planRect(-2.12, 24.9, 10.3, 29.8),
   ),
+  slot('PH-B', 'Penthouse, north-east', planRect(13.85, 14.25, 23.2, 24.9), planRect(10.4, 24.9, 25.2, 29.8)),
+  slot('PH-C', 'Penthouse, south-east', planRect(12.7, -0.1, 22.8, 6.7), planRect(13.85, 6.7, 23.2, 14.25)),
 ];
 
 /** The top residential level. */
