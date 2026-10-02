@@ -66,9 +66,10 @@ const SOUTH_EAST = [planRect(10.35, -0.1, 22.8, 6.7), planRect(13.85, 6.7, 22.8,
 const SOUTH_WEST = [planRect(-2.55, -0.1, 10.35, 6.7), planRect(-2.55, 6.7, 6.85, 9.6)] as const;
 
 /**
- * The letters run left to right as the opening view sees each floor (the camera
- * on the south-west street corner, the same angle a floor opens at): A is the
- * leftmost volume, then B, C… A test holds them to that order.
+ * The letters walk each floor clockwise from the front-left corner, as the
+ * floor view shows it: up the west side from the street, across the north,
+ * down the east side. A is the south-west corner, then B, C… A test holds them
+ * to that order.
  */
 
 /**
@@ -76,9 +77,9 @@ const SOUTH_WEST = [planRect(-2.55, -0.1, 10.35, 6.7), planRect(-2.55, 6.7, 6.85
  * homes on the west and east faces between them.
  */
 const TYPICAL: readonly ModelSlot[] = [
-  slot('A', 'North-west corner', ...NORTH_WEST),
+  slot('A', 'South-west corner', ...SOUTH_WEST),
   slot('B', 'West, one bedroom', WEST),
-  slot('C', 'South-west corner', ...SOUTH_WEST),
+  slot('C', 'North-west corner', ...NORTH_WEST),
   slot('D', 'North-east corner', ...NORTH_EAST),
   slot('E', 'East, one bedroom, north of centre', EAST),
   slot('F', 'East, one bedroom, south of centre', EAST_MID),
@@ -87,8 +88,8 @@ const TYPICAL: readonly ModelSlot[] = [
 
 /** The ground floor gives its street side to reception, co-working and the pool, so it holds four. */
 const GROUND: readonly ModelSlot[] = [
-  slot('A', 'North-west corner', ...NORTH_WEST),
-  slot('B', 'West, one bedroom', WEST),
+  slot('A', 'West, one bedroom', WEST),
+  slot('B', 'North-west corner', ...NORTH_WEST),
   slot('C', 'North-east corner', ...NORTH_EAST),
   slot('D', 'East, one bedroom', EAST),
 ];

@@ -140,7 +140,7 @@ describe('3D building model', () => {
       }
     }
     // A street-facing home reaches the edge of its balcony.
-    const [f] = unitVolumes('C2', 2);
+    const [f] = unitVolumes('A2', 2);
     expect(unitEnvelope(2, f!.rect)[3]).toBeGreaterThan(f!.rect[3] + 2);
   });
 

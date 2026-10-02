@@ -49,16 +49,16 @@ architect supplies them:
 
 ### Residences and the plans
 
-Each floor's volumes are lettered left to right as the opening view sees them (the camera on the south-west
-street corner, the same angle a floor opens at), so the labels read A, B, C… across the screen.
+Each floor's volumes are lettered clockwise from the front-left corner, as the floor view shows them: up the
+west side from the street, across the north, down the east side, so the labels read A, B, C… in that order.
 `packages/types/src/building.ts` declares them and `site.test.ts` holds them to that order. A residence takes
 the volume of its letter; the admin can pin any residence to another volume (`modelSlot`) and is offered exactly
 these:
 
-| Floors | Volume, left to right |
+| Floors | Volume, in order |
 | --- | --- |
-| Ground | A north-west (122 m²) · B west 1-bed (70 m²) · C north-east (134 m²) · D east 1-bed (81 m²) |
-| 1–3 | A north-west (122 m²) · B west (70 m²) · C south-west (140 m²) · D north-east (134 m²) · E east, north of centre (81 m²) · F east, south of centre (71 m²) · G south-east (130 m²) |
+| Ground | A west 1-bed (70 m²) · B north-west (122 m²) · C north-east (134 m²) · D east 1-bed (81 m²) |
+| 1–3 | A south-west (140 m²) · B west (70 m²) · C north-west (122 m²) · D north-east (134 m²) · E east, north of centre (81 m²) · F east, south of centre (71 m²) · G south-east (130 m²) |
 | 4 | PH-A west and south (376 m²) · PH-B north-east (224 m²) · PH-C south-east (174 m²) |
 
 Production's ground floor is coded B–E, so those four are pinned B→A, C→B, D→C, E→D
