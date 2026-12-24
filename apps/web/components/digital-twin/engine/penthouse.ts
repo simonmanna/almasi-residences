@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { TourScene } from '../../../lib/digital-twin';
-import { Bucket, pottedPlant, rand, roundedRectShape, type V3 } from './geometry';
+import { Bucket, bush, pottedPlant, rand, roundedRectShape, type V3 } from './geometry';
 import type { Materials } from './materials';
 import type { InteriorLight } from './residence';
 import { artTexture } from './textures';
@@ -160,11 +160,10 @@ export function olive(b: Bucket, x: number, z: number, s = 1, seed = 55) {
   b.cylinder('potDark', [x, 0.3 * s, z], 0.34 * s, 0.26 * s, 0.6 * s, 24);
   b.cylinder('bark', [x, 1.05 * s, z], 0.035 * s, 0.06 * s, 1.1 * s, 8);
   rand(seed);
-  for (let i = 0; i < 11; i++) {
-    const g = new THREE.IcosahedronGeometry((0.26 + rand() * 0.12) * s, 1);
-    g.scale(1, 0.72, 1);
-    g.translate(x + (rand() - 0.5) * 0.8 * s, (1.65 + rand() * 0.55) * s, z + (rand() - 0.5) * 0.8 * s);
-    b.add('leaf', g);
+  for (let i = 0; i < 9; i++) {
+    const r = (0.26 + rand() * 0.12) * s;
+    const [dx, dy, dz] = [(rand() - 0.5) * 0.8 * s, (1.65 + rand() * 0.55) * s, (rand() - 0.5) * 0.8 * s];
+    bush(b, 'hedge', x + dx, dy, z + dz, [r, r * 0.75, r], seed + i, 12);
   }
 }
 
@@ -177,13 +176,19 @@ export function books(k: Kit, x: number, y: number, z: number) {
   }
 }
 
+/** A potted plant, kept small enough where a room is viewed from beside it that no leaf hangs before the camera. */
+export function plant(b: Bucket, scene: TourScene, pot: string, x: number, z: number, scale: number, seed: number) {
+  const eye = Math.min(...scene.rooms.map((r) => Math.hypot(r.position[0] - x, r.position[2] - z)));
+  pottedPlant(b, pot, 'leaf', x, 0, z, eye < scale * 1.1 ? Math.min(scale, Math.max(0.55, eye * 0.8)) : scale, seed);
+}
+
 export function flowers(k: Kit, x: number, y: number, z: number, seed: number) {
   k.cyl('ceramic', [x, y + 0.13, z], 0.09, 0.07, 0.26, 20);
   rand(seed);
   for (let i = 0; i < 11; i++) {
     const a = rand() * Math.PI * 2;
     const r = rand() * 0.14;
-    k.sphere(i % 3 ? 'duvet' : 'leaf', [x + Math.cos(a) * r, y + 0.36 + rand() * 0.14, z + Math.sin(a) * r], 0.045 + rand() * 0.02, [1, 0.8, 1], 10);
+    k.sphere(i % 3 ? 'duvet' : 'sage', [x + Math.cos(a) * r, y + 0.36 + rand() * 0.14, z + Math.sin(a) * r], 0.045 + rand() * 0.02, [1, 0.8, 1], 10);
   }
 }
 
@@ -335,8 +340,8 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
   con.cyl('ceramic', [0, 0.78, 1.2], 0.08, 0.1, 0.36, 20);
   con.sphere('bronze', [0, 0.72, -1.1], 0.11, [1, 1, 1]);
   books(con, 0, 0.6, 0.6);
-  pottedPlant(b, 'potDark', 'leaf', -9.45, 0, 1.0, 1.7, 21);
-  pottedPlant(b, 'potWhite', 'leaf', -9.45, 0, 5.5, 1.35, 23);
+  plant(b, scene, 'potDark', -9.45, 1.0, 1.7, 21);
+  plant(b, scene, 'potWhite', -9.45, 5.5, 1.35, 23);
   olive(b, -1.75, 5.62, 1, 61);
   // A walnut coffer over the seating, lit at its edge, like the renders.
   coffer(c, H, -9.0, 1.6, -2.2, 5.2, true);
@@ -436,7 +441,7 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
     flowers(is, 1.3, 0.96, -0.1, 5);
     for (const dx of [-1.35, -0.45, 0.45, 1.35]) stool(A(-5.5 + dx, -4.45, Math.PI));
     for (const dx of [-1.2, 0, 1.2]) globe(c, -5.5 + dx, 2.05, -5.4, 0.18, H);
-    pottedPlant(b, 'potDark', 'leaf', -9.45, 0, -3.9, 1.6, 27);
+    plant(b, scene, 'potDark', -9.45, -3.9, 1.6, 27);
   }
 
   // ── Hall: a gallery corridor with picture lights.
@@ -444,7 +449,7 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
   art(root, mats, [2.0, 1.6, 0.295], 1.9, 1.05, Math.PI, 3);
   b.box('brass', 3.1, 2.22, -1.12, 4.2, 2.25, -1.06);
   b.box('brass', 1.25, 2.27, 0.26, 2.75, 2.3, 0.32);
-  pottedPlant(b, 'potWhite', 'leaf', 11.55, 0, -0.4, 1.3, 33);
+  plant(b, scene, 'potWhite', 11.55, -0.4, 1.3, 33);
 
   // ── Primary suite: an upholstered wall, a king bed facing the view, lounge chairs by the east glass.
   b.box('walnut', 5.3, 0, 0.48, 10.7, H - 0.16, 0.53);
@@ -465,7 +470,7 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
   b.box('led', 3.7, 0.245, 2.24, 4.0, 0.26, 4.96);
   b.box('frame', 3.67, 1.02, 2.8, 3.72, 2.02, 4.6);
   b.box('screen', 3.72, 1.04, 2.82, 3.726, 2.0, 4.58);
-  pottedPlant(b, 'potDark', 'leaf', 11.5, 0, 1.0, 1.5, 35);
+  plant(b, scene, 'potDark', 11.5, 1.0, 1.5, 35);
   {
     // A brass ring chandelier over the bed.
     const ring = new THREE.TorusGeometry(0.48, 0.014, 8, 48);
@@ -566,7 +571,7 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
     }
     wc(A(3.4, 5.6, -Math.PI / 2));
     b.rounded('olive', [0.15, 0.012, 3.9], [0.55, 0.012, 1.3], 0.01);
-    pottedPlant(b, 'potWhite', 'leaf', -0.55, 0, 5.55, 0.95, 41);
+    plant(b, scene, 'potWhite', -0.55, 5.55, 0.95, 41);
   }
 
   // ── Second bedroom (east): headboard on the west wall, light from north and east.
@@ -577,7 +582,7 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
   b.rounded('rug', [8.9, 0.014, -5.5], [2.9, 0.012, 3.4], 0.01);
   armchair(A(11.1, -8.15, -Math.PI / 4), 'olive', 'taupe');
   floorLamp(A(0, 0), 11.6, -7.3);
-  pottedPlant(b, 'potDark', 'leaf', 11.5, 0, -1.75, 1.3, 45);
+  plant(b, scene, 'potDark', 11.5, -1.75, 1.3, 45);
 
   // ── Third bedroom (north): headboard on the east wall, a desk at the window.
   bed(A(4.38, -5.6, -Math.PI / 2), 1.6, 2.0, 'olive', false);
@@ -595,7 +600,7 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
     books(d, -0.65, 0.76, 0);
     diningChair(A(1.1, -7.95, Math.PI), 'taupe');
   }
-  pottedPlant(b, 'potWhite', 'leaf', -0.5, 0, -8.45, 1.2, 47);
+  plant(b, scene, 'potWhite', -0.5, -8.45, 1.2, 47);
 
   // ── Guest bathroom.
   {
@@ -621,7 +626,7 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
     for (const x of [6.35, 7.15]) b.box('brass', x - 0.01, 0.2, -1.33, x + 0.01, 1.6, -1.31);
     b.box('olive', 6.45, 0.62, -1.36, 6.85, 0.98, -1.3);
     b.box('linen', 6.55, 1.02, -1.36, 7.05, 1.36, -1.3);
-    pottedPlant(b, 'potWhite', 'leaf', 7.1, 0, -1.65, 0.8, 43);
+    plant(b, scene, 'potWhite', 7.1, -1.65, 0.8, 43);
   }
 
   // ── Terrace canopy: a walnut soffit with downlights over the glazing line.
@@ -678,12 +683,11 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
       const along = px1 - px0 > pz1 - pz0;
       const len = along ? px1 - px0 : pz1 - pz0;
       for (let u = 0.3; u < len - 0.15; u += 0.45) {
-        const g = new THREE.IcosahedronGeometry(0.3 + rand() * 0.12, 1);
-        g.scale(1, 0.8 + rand() * 0.4, 1);
+        const r = 0.3 + rand() * 0.12;
+        const h = r * (0.8 + rand() * 0.4);
         const cx = along ? px0 + u : (px0 + px1) / 2;
         const cz = along ? (pz0 + pz1) / 2 : pz0 + u;
-        g.translate(cx, 0.72 + rand() * 0.1, cz);
-        b.add(rand() > 0.85 ? 'flower' : 'hedge', g);
+        bush(b, rand() > 0.85 ? 'flower' : 'hedge', cx, 0.72 + rand() * 0.1, cz, [r, h, r], Math.round(u * 100 + px0 * 7), 14);
       }
     }
     olive(b, -13.6, 9.55, 1.2, 71);

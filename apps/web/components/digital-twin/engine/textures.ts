@@ -1,5 +1,22 @@
 import * as THREE from 'three';
 
+/** Photographs under public/media/twin/textures; their sources and licence are in docs/3D-DESIGN.md. */
+export type Photo =
+  | 'foliage' | 'bloom' | 'leaf' | 'frond' | 'bark'
+  | 'grass' | 'grass-normal' | 'asphalt' | 'asphalt-normal' | 'paving' | 'paving-normal' | 'plaster-normal'
+  | 'sky-day' | 'sky-sunset';
+
+const loader = new THREE.TextureLoader();
+
+/** A photograph, usable at once and filled in when it arrives; `settled` hears either way. */
+export function photo(name: Photo, settled?: () => void) {
+  const t = loader.load(`/media/twin/textures/${name}.webp`, settled, undefined, settled);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 8;
+  if (!name.endsWith('-normal')) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 /** Deterministic value noise, so every visit paints the same stone and timber. */
 function makeNoise(seed: number) {
   const perm = new Uint8Array(512);
@@ -85,41 +102,9 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 export function plasterTexture() {
   return texture(
     field(256, 8, (n) => {
-      const v = 226 + (n - 0.5) * 22;
+      const v = 236 + (n - 0.5) * 9;
       return [v + 4, v + 1, v - 4];
     }),
-  );
-}
-
-export function grassTexture() {
-  return texture(
-    field(512, 16, (n, x, y) => {
-      const fine = noise((x / 512) * 96, (y / 512) * 96, 96, 2);
-      const t = n * 0.7 + fine * 0.3;
-      return [mix(38, 92, t), mix(62, 118, t), mix(26, 48, t)];
-    }, 5),
-  );
-}
-
-/** Dappled foliage: clusters of lit and shaded leaves, tinted per tree. */
-export function foliageTexture() {
-  return texture(
-    field(256, 24, (n, x, y) => {
-      const fine = noise((x / 256) * 64, (y / 256) * 64, 64, 2);
-      const t = Math.pow(n * 0.55 + fine * 0.45, 1.6);
-      const v = 90 + t * 230;
-      return [v * 0.92, v, v * 0.82];
-    }, 3),
-  );
-}
-
-export function asphaltTexture() {
-  return texture(
-    field(512, 32, (n, x, y) => {
-      const grit = noise((x / 512) * 180, (y / 512) * 180, 180, 1);
-      const v = 30 + n * 20 + grit * 14;
-      return [v, v, v + 2];
-    }, 3),
   );
 }
 
@@ -127,36 +112,13 @@ export function asphaltTexture() {
 export function puddleRoughness() {
   return texture(
     field(512, 6, (n) => {
-      const v = n > 0.52 ? 30 : 150 + (0.52 - n) * 120;
+      const t = Math.min(1, Math.max(0, (n - 0.42) / 0.3));
+      const v = 165 - 130 * t * t * (3 - 2 * t);
       return [v, v, v];
     }, 4),
     [1, 1],
     false,
   );
-}
-
-export function pavingTexture(tint: [number, number, number] = [214, 205, 190]) {
-  const size = 512;
-  const c = field(size, 12, (n) => [tint[0] + (n - 0.5) * 26, tint[1] + (n - 0.5) * 26, tint[2] + (n - 0.5) * 24]);
-  const g = c.getContext('2d')!;
-  g.strokeStyle = 'rgba(70,60,50,0.35)';
-  g.lineWidth = 3;
-  for (let i = 0; i <= 4; i++) {
-    g.beginPath();
-    g.moveTo(0, (i * size) / 4);
-    g.lineTo(size, (i * size) / 4);
-    g.stroke();
-  }
-  for (let r = 0; r < 4; r++) {
-    for (let i = 0; i <= 2; i++) {
-      const x = ((i + (r % 2) * 0.5) * size) / 2;
-      g.beginPath();
-      g.moveTo(x, (r * size) / 4);
-      g.lineTo(x, ((r + 1) * size) / 4);
-      g.stroke();
-    }
-  }
-  return texture(c);
 }
 
 /** Planks along U. */
@@ -362,64 +324,46 @@ export function normalFromNoise(period: number, strength: number, size = 256) {
   return texture(c, [1, 1], false);
 }
 
-/**
- * What a passer-by sees through a lit window: a warm ceiling wash, sheer
- * curtains, a pendant and furniture silhouettes. Four variants break up the grid.
- */
-export function interiorCardTexture(variant: number) {
-  const W = 256;
-  const H = 256;
+/** The name over the roof: the monogram and the name in lit brass, on bronze. */
+export function pylonTexture(text: string) {
+  const W = 1536;
+  const H = 512;
   const { c, g } = canvas(W, H);
-  const hue = [
-    ['#FFD9A8', '#E9A968', '#7A4A2A'],
-    ['#FFE3BD', '#D9A06A', '#6B4630'],
-    ['#FFD2A0', '#CE8E52', '#5A3A24'],
-    ['#FFF0D8', '#E6BD8C', '#826048'],
-  ][variant % 4]!;
-  const back = g.createLinearGradient(0, 0, 0, H);
-  back.addColorStop(0, hue[0]!);
-  back.addColorStop(0.55, hue[1]!);
-  back.addColorStop(1, hue[2]!);
-  g.fillStyle = back;
+  const bg = g.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#3A2C22');
+  bg.addColorStop(0.5, '#4A392C');
+  bg.addColorStop(1, '#30241B');
+  g.fillStyle = bg;
   g.fillRect(0, 0, W, H);
-  // Downlight pools on the back wall.
-  for (let i = 0; i < 3; i++) {
-    const x = (i + 0.5) * (W / 3) + (variant * 17) % 20;
-    const rg = g.createRadialGradient(x, 30, 2, x, 70, 90);
-    rg.addColorStop(0, 'rgba(255,248,230,0.95)');
-    rg.addColorStop(1, 'rgba(255,230,190,0)');
-    g.fillStyle = rg;
-    g.fillRect(0, 0, W, H);
-  }
-  // Furniture silhouettes.
-  g.fillStyle = 'rgba(60,38,24,0.55)';
-  if (variant % 2 === 0) {
-    g.fillRect(40, 180, 150, 40);
-    g.fillRect(34, 160, 20, 60);
-    g.fillRect(176, 160, 20, 60);
-  } else {
-    g.fillRect(70, 170, 110, 12);
-    g.fillRect(80, 182, 8, 44);
-    g.fillRect(162, 182, 8, 44);
+  const gold = g.createLinearGradient(0, 120, 0, 400);
+  gold.addColorStop(0, '#FFF0CF');
+  gold.addColorStop(1, '#F0C27E');
+  g.shadowColor = 'rgba(255,186,104,0.85)';
+  g.shadowBlur = 26;
+  // The monogram, as in public/icon.svg.
+  g.save();
+  g.translate(70, 92);
+  g.scale(5.2, 5.2);
+  g.strokeStyle = gold;
+  g.lineWidth = 2.4;
+  for (const line of [[7, 47, 25, 25, 34, 37], [13.5, 47, 25, 33, 31, 41], [22, 47, 40, 17, 58, 47], [30, 47, 40, 30, 50, 47]]) {
     g.beginPath();
-    g.arc(200, 120, 18, 0, Math.PI * 2);
-    g.fill();
+    g.moveTo(line[0]!, line[1]!);
+    g.lineTo(line[2]!, line[3]!);
+    g.lineTo(line[4]!, line[5]!);
+    g.stroke();
   }
-  // A plant.
-  g.fillStyle = 'rgba(40,60,30,0.7)';
-  g.beginPath();
-  g.ellipse(variant % 2 ? 36 : 220, 170, 18, 38, 0, 0, Math.PI * 2);
-  g.fill();
-  // Sheer curtains gathered at each side.
-  for (const side of [0, 1]) {
-    const x0 = side ? W - 60 - variant * 6 : 0;
-    const cw = 60 + variant * 6;
-    for (let x = 0; x < cw; x += 4) {
-      const a = 0.28 + 0.2 * Math.sin((x / cw) * Math.PI * 6);
-      g.fillStyle = `rgba(255,246,228,${a.toFixed(3)})`;
-      g.fillRect(x0 + x, 0, 3, H);
-    }
-  }
+  g.restore();
+  g.fillStyle = gold;
+  g.textBaseline = 'middle';
+  g.textAlign = 'left';
+  const [first, ...rest] = text.split(' ');
+  g.font = '600 178px Gambetta, Georgia, serif';
+  g.letterSpacing = '12px';
+  g.fillText(first!, 440, 186);
+  g.font = '500 128px Gambetta, Georgia, serif';
+  g.letterSpacing = '18px';
+  g.fillText(rest.join(' '), 444, 348);
   const t = texture(c);
   t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   return t;

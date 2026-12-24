@@ -23,6 +23,7 @@ import {
   type Shot,
   type TourScene,
 } from '../../../lib/digital-twin';
+import { AccumulatePass } from './accumulate';
 import { Atmosphere } from './atmosphere';
 import { BUILDING_LEVELS, Building, type UnitRef } from './building';
 import { Landscape } from './landscape';
@@ -82,6 +83,8 @@ const v3 = (p: readonly number[]) => new THREE.Vector3(p[0], p[1], p[2]);
 const DWELL = 4.5;
 /** A camera at rest indoors for this long, in milliseconds, is redrawn once in full resolution. */
 const SETTLE = 320;
+/** Samples in a still of the building, the first of them it is shown from, and how often it is shown after that. */
+const STILL = { samples: 72, first: 12, every: 12 } as const;
 /** Where a scene's frame origin lands in the world: its level's finished floor, at its plan offset. */
 const originOf = (s: TourScene) => new THREE.Vector3(s.offset[0], levelBase(s.level) + SLAB, s.offset[1]);
 
@@ -107,6 +110,7 @@ export class TwinEngine {
   /** An interior is being furnished; an entry asked for now waits behind the fade. */
   private furnishing = false;
   private loaded!: () => void;
+  private warmed = false;
   private timer = new THREE.Timer();
   private raf = 0;
   private disposed = false;
@@ -160,6 +164,12 @@ export class TwinEngine {
   private liveRatio = 1;
   /** Ambient occlusion for the still picture alone, on devices too slow to run it live. */
   private stillAo: GTAOPass | null = null;
+  /** Builds the still of the building from many samples of light. */
+  private still3d!: AccumulatePass;
+  /** Samples taken for the still on screen. */
+  private taken = 0;
+  /** Something that throws a shadow moved. */
+  private shadowsDue = true;
   /** Warm washes on the street face and the lobby, lit from dusk. */
   private washes: THREE.Light[] = [];
 
@@ -176,11 +186,12 @@ export class TwinEngine {
     this.quality = opts.quality;
     this.reducedMotion = opts.reducedMotion;
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.quality === 'high' ? 1.75 : 1));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.quality === 'high' ? 1.75 : 0.85));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.domElement.setAttribute('aria-label', 'Interactive 3D model of Almasi Residence');
     this.renderer.domElement.tabIndex = 0;
     host.appendChild(this.renderer.domElement);
@@ -210,6 +221,10 @@ export class TwinEngine {
       await fn();
     };
     await step(6, 'Preparing materials', () => this.atmosphere.set('sunset', true));
+    // The photographs come in while the building goes up; a slow line waits a little, not for ever.
+    const photographs = Promise.race([Promise.all([this.mats.ready, this.atmosphere.ready]), new Promise((r) => setTimeout(r, 8000))]);
+    void this.atmosphere.ready.then(() => !this.disposed && this.atmosphere.refreshEnv());
+    void this.mats.ready.then(() => this.stir());
     await step(18, 'Loading architecture', () => this.building.build());
     await step(42, 'Planting the gardens', () => this.landscape.build(this.quality));
     await step(64, 'Furnishing the residence', async () => {
@@ -239,17 +254,25 @@ export class TwinEngine {
       this.resize();
       this.applyGlow();
     });
-    await step(92, 'Compiling shaders', () => {
-      this.residence.root.visible = true;
-      this.renderer.compile(this.scene, this.camera);
-      this.residence.root.visible = false;
+    await step(92, 'Compiling shaders', async () => {
+      await photographs;
+      if (this.disposed) return;
+      this.atmosphere.update(0, this.scene, false);
+      await this.prepare();
     });
     this.bindInput();
-    this.loaded();
     this.cb.progress(100, 'Welcome');
     this.loop();
     // The reveal: a long, slow descent onto the building at golden hour.
     this.fly(this.homeShot(), this.reducedMotion ? 0.01 : 5.5, 'orbit', { arc: 0 });
+    window.setTimeout(() => this.warmHome(), this.reducedMotion ? 400 : 7500);
+  }
+
+  /** The rooms' own shaders, compiled once the opening flight has landed or as soon as an entry needs them. */
+  private warmHome() {
+    if (this.warmed || this.disposed || !this.composer) return;
+    this.warmed = true;
+    void this.prepare(true).then(() => this.loaded());
   }
 
   private setupComposer() {
@@ -263,6 +286,9 @@ export class TwinEngine {
     }
     // A lamp's highlight on polished stone can overflow the half-float buffer; one Inf pixel then
     // blooms into a white-out. Clamp (and scrub NaN) before bloom sees it.
+    this.still3d = new AccumulatePass(size.x, size.y);
+    this.still3d.enabled = false;
+    this.composer.addPass(this.still3d);
     this.clamp = new ShaderPass({
         uniforms: { tDiffuse: { value: null }, ceiling: { value: 48 } },
         vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
@@ -287,6 +313,8 @@ export class TwinEngine {
     this.renderer.domElement.style.height = '100%';
     this.camera.aspect = w / h;
     // Portrait phones need a wider lens to hold the whole building.
+    this.camera.clearViewOffset();
+    this.landscape.mirror.setSize(w * 0.6, h * 0.6);
     this.fov = w / h < 0.8 ? 52 : w / h < 1.2 ? 44 : 38;
     if (!this.interior) this.camera.fov = this.lens = this.fov;
     this.stir();
@@ -305,6 +333,8 @@ export class TwinEngine {
       units.every((u, i) => u.id === this.units[i]?.id && u.modelSlot === this.units[i]?.modelSlot && u.floorLevel === this.units[i]?.floorLevel);
     this.units = units;
     if (!same) {
+      this.stir();
+      this.shadowsDue = true;
       this.building.setUnits(units);
       if (this.focus !== null) this.building.showCutaway(this.focus, units);
     }
@@ -329,6 +359,7 @@ export class TwinEngine {
 
   setAvailability(on: boolean) {
     this.availability = on;
+    this.stir();
   }
 
   hover(id: string | null) {
@@ -346,13 +377,14 @@ export class TwinEngine {
     if (this.interior) this.leaveInterior();
     this.focus = level;
     this.building.showCutaway(level, this.units);
+    this.shadowsDue = true;
     if (!fly) return;
     if (level === null) {
       this.fly(this.homeShot(), 2.4, 'orbit');
       return;
     }
     const y = levelBase(level) + 1;
-    this.flyOrbit(new THREE.Vector3(0, y, 0), -0.55, 0.62, level === 0 ? 68 : 62, 2.4, 0.02);
+    this.flyOrbit(new THREE.Vector3(0, y, 0), -0.55, 0.62, level === 0 ? 68 : 62, 2.4, 0);
   }
 
   select(id: string | null) {
@@ -372,7 +404,7 @@ export class TwinEngine {
     if (n.lengthSq() < 4) n.set(0, 0, 1);
     n.normalize();
     const theta = Math.atan2(n.x, n.z);
-    this.flyOrbit(c, theta, 0.86, 36, 2.4, this.reducedMotion ? 0 : 0.06);
+    this.flyOrbit(c, theta, 0.86, 36, 2.4, 0);
   }
 
   goTo(place: Exclude<Place, 'residence'>) {
@@ -393,6 +425,7 @@ export class TwinEngine {
   setInterior(scene: TourScene): Promise<void> {
     const key = sceneKey(scene);
     if (key === this.interiorKey) return this.interiorReady;
+    this.warmHome();
     this.interiorKey = key;
     const run = async () => {
       if (this.disposed || this.interiorKey !== key) return;
@@ -415,11 +448,28 @@ export class TwinEngine {
       this.scene.add(next.root);
       old.dispose();
       // A different lamp count changes every lit shader: compile now, not on the first frame inside.
-      this.renderer.compile(this.scene, this.camera);
       next.root.visible = false;
+      if (this.composer) await this.prepare(true);
     };
     this.interiorReady = this.interiorReady.then(run, run);
     return this.interiorReady;
+  }
+
+  /**
+   * Compiles what the next view needs, off the main thread where the browser
+   * can. Shaders differ by where they draw to and by how many lamps are lit, so
+   * this aims at the composer's own target, with the home's lamps on or off.
+   */
+  private prepare(home = false) {
+    const root = this.residence.root;
+    const was = root.visible;
+    const target = this.renderer.getRenderTarget();
+    root.visible = home;
+    this.renderer.setRenderTarget(this.composer.renderTarget1);
+    const done = this.renderer.compileAsync(this.scene, this.camera);
+    this.renderer.setRenderTarget(target);
+    root.visible = was;
+    return done;
   }
 
   /** A point in the residence's frame, in the world. */
@@ -438,6 +488,7 @@ export class TwinEngine {
    * the interior the current residence needs.
    */
   enterResidence(room?: RoomId) {
+    this.warmHome();
     // Still furnishing: fade now, and arrive straight on the terrace once it is built.
     const waiting = this.furnishing && !this.interior;
     if (waiting) this.cb.fade(true);
@@ -626,16 +677,18 @@ export class TwinEngine {
   private orbitFrom(pos: THREE.Vector3, target: THREE.Vector3, extra: Partial<Extract<Ctl, { kind: 'orbit' }>> = {}): Ctl {
     const d = pos.clone().sub(target);
     const r = d.length();
+    const phi = Math.acos(clamp(d.y / r, -1, 1));
     return {
       kind: 'orbit',
       target: target.clone(),
       theta: Math.atan2(d.x, d.z),
-      phi: Math.acos(clamp(d.y / r, -1, 1)),
+      phi,
       radius: r,
       minR: 7,
       maxR: 240,
       minPhi: 0.12,
-      maxPhi: 1.5,
+      // A view from the street looks up at its target, and keeps doing so.
+      maxPhi: Math.max(1.5, phi),
       auto: 0,
       ...extra,
     };
@@ -749,7 +802,6 @@ export class TwinEngine {
         this.spin.multiplyScalar(Math.exp(-dt * 4.5));
       }
       if (c.auto && idle) c.theta += dt * c.auto;
-      else if (!this.interior && this.focus === null && !this.selected && idle && !this.reducedMotion && this.place === 'exterior') c.theta += dt * 0.035;
       c.phi = clamp(c.phi, c.minPhi, c.maxPhi);
       const s = Math.sin(c.phi);
       const goal = new THREE.Vector3(c.target.x + c.radius * s * Math.sin(c.theta), c.target.y + c.radius * Math.cos(c.phi), c.target.z + c.radius * s * Math.cos(c.theta));
@@ -803,6 +855,9 @@ export class TwinEngine {
     this.interior = on;
     this.residence.root.visible = on;
     this.building.unitRoot.visible = !on;
+    if (this.taken) this.liveLight();
+    this.stir();
+    this.shadowsDue = true;
     const [x0, z0, x1, z1] = this.tour.bounds;
     const center = on ? this.toWorld([(x0 + x1) / 2, 0, (z0 + z1) / 2]) : new THREE.Vector3();
     this.atmosphere.aimShadow(on ? 'interior' : 'exterior', center, on ? Math.max(x1 - x0, z1 - z0) * 0.72 : undefined);
@@ -1048,15 +1103,18 @@ export class TwinEngine {
     this.updateLens(dt);
     this.updateLevels(dt);
     this.updateUnits(dt);
-    this.atmosphere.update(dt, this.scene, this.interior);
-    this.atmosphere.time(t);
+    if (this.atmosphere.update(dt, this.scene, this.interior)) {
+      this.stir();
+      this.shadowsDue = true;
+    }
+    if (!this.still) this.atmosphere.time(t);
     this.applyGlow();
     // Eyes adjust indoors: the exposure set for a bright facade leaves a daylit room too dark.
     this.renderer.toneMappingExposure = this.interior ? Math.max(0.64, this.atmosphere.current.exposure) : this.atmosphere.current.exposure;
-    this.mats.tick(t);
+    if (!this.still) this.mats.tick(t);
     // The city's lights come on with the lamps, before the sky is fully dark.
     const p = this.atmosphere.current;
-    this.landscape.update(t, Math.max(p.night, (p.lamp - 0.2) * 0.9), this.reducedMotion);
+    if (!this.still) this.landscape.update(t, Math.max(p.night, (p.lamp - 0.2) * 0.9), this.reducedMotion);
     // Indoors the low sun sits in the glazing; only lamps and the sun disc itself should bloom.
     this.bloom.strength = this.atmosphere.current.bloom * (this.interior ? 0.6 : 1);
     this.bloom.threshold = this.interior ? 5 : 2.2;
@@ -1086,7 +1144,8 @@ export class TwinEngine {
 
   /**
    * Draws the frame. While the camera moves, at the live resolution; once it
-   * rests indoors, one picture at a higher one, held until something changes.
+   * rests, one picture at a higher one, held until something changes. Indoors
+   * that is a single drawing; outdoors it gathers light over many.
    */
   private draw(dt: number) {
     const cam = this.camera;
@@ -1098,14 +1157,64 @@ export class TwinEngine {
       this.stir();
     }
     // The show home's terrace has moving water; everything else indoors stands still.
-    const moving = !this.interior || this.flight || (this.tour.placement === 'show' && roomById(this.tour, this.room).outdoor);
+    const moving = this.flight || (this.interior && this.tour.placement === 'show' && roomById(this.tour, this.room).outdoor);
     const rest = !moving && performance.now() - this.stirred > SETTLE;
-    if (rest && this.still) return;
+    if (rest && this.still) {
+      if (!this.interior && this.taken < STILL.samples) this.develop(dt);
+      return;
+    }
     if (rest !== this.still) {
+      if (this.taken) this.liveLight();
       this.still = rest;
       this.setResolution(rest);
+      this.shadowsDue = true;
     }
+    // Only a home's own rooms can move under its light; the building's shadows are drawn when they change.
+    this.renderer.shadowMap.needsUpdate = this.interior || this.shadowsDue;
+    this.shadowsDue = false;
+    if (this.ao) this.ao.enabled = this.interior;
+    this.reflect(!this.interior && (rest || this.quality === 'high'));
     this.composer.render(dt);
+  }
+
+  /** The street's reflection, or none. */
+  private reflect(on: boolean) {
+    const m = this.landscape.mirror;
+    m.uniforms.mirrorAmount.value = 0;
+    if (!on) return;
+    m.render(this.renderer, this.scene, this.camera, [this.landscape.road, this.building.unitRoot]);
+    m.uniforms.mirrorAmount.value = 1;
+  }
+
+  /** Adds one sample of light to the still of the building, and shows it as it comes clear. */
+  private develop(dt: number) {
+    const i = this.taken++;
+    const n = this.taken;
+    if (i === 0) this.still3d.reset();
+    // Each sample looks through a slightly different part of the pixel (R2 sequence), which smooths every edge.
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.camera.setViewOffset(size.x, size.y, ((i * 0.7548776662) % 1) - 0.5, ((i * 0.5698402909) % 1) - 0.5, size.x, size.y);
+    this.atmosphere.sample(i);
+    this.landscape.mirror.uniforms.mirrorSeed.value = i + 1;
+    this.renderer.shadowMap.needsUpdate = true;
+    const show = n >= STILL.first && (n % STILL.every === 0 || n === STILL.samples);
+    this.still3d.enabled = true;
+    const after = this.composer.passes.slice(this.composer.passes.indexOf(this.still3d) + 1);
+    const was = after.map((p) => p.enabled);
+    if (!show) for (const p of after) p.enabled = false;
+    this.composer.render(dt);
+    after.forEach((p, k) => (p.enabled = was[k]!));
+    if (n === STILL.samples) this.liveLight(n);
+  }
+
+  /** Puts back the light and the camera a still borrowed. */
+  private liveLight(taken = 0) {
+    this.taken = taken;
+    this.still3d.enabled = false;
+    this.camera.clearViewOffset();
+    this.atmosphere.reaim();
+    this.landscape.mirror.uniforms.mirrorSeed.value = 0;
+    this.shadowsDue = true;
   }
 
   private setResolution(sharp: boolean) {
@@ -1113,12 +1222,13 @@ export class TwinEngine {
     const h = Math.max(1, this.host.clientHeight);
     if (sharp) this.liveRatio = this.renderer.getPixelRatio();
     // Up to twice the screen's own pixels, within about nine million in all.
-    const ratio = sharp ? Math.max(this.liveRatio, Math.min(Math.max(1.5, window.devicePixelRatio * 1.25), 2, Math.sqrt(9e6 / (w * h)))) : this.liveRatio;
-    if (sharp && !this.ao && !this.stillAo && window.matchMedia('(pointer: fine)').matches) {
+    // The building's still smooths itself over many samples, so it needs only the screen's own.
+    const ratio = sharp && !this.interior ? Math.min(Math.max(1, window.devicePixelRatio), 2, Math.max(1, Math.sqrt(5e6 / (w * h)))) : sharp ? Math.max(this.liveRatio, Math.min(Math.max(1.5, window.devicePixelRatio * 1.25), 2, Math.sqrt(9e6 / (w * h)))) : this.liveRatio;
+    if (sharp && this.interior && !this.ao && !this.stillAo && window.matchMedia('(pointer: fine)').matches) {
       this.stillAo = this.occlusion(w, h);
       this.composer.insertPass(this.stillAo, 1);
     }
-    if (this.stillAo) this.stillAo.enabled = sharp && !this.ao;
+    if (this.stillAo) this.stillAo.enabled = sharp && this.interior && !this.ao;
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(ratio);
@@ -1128,6 +1238,14 @@ export class TwinEngine {
   private occlusion(w: number, h: number) {
     const ao = new GTAOPass(this.scene, this.camera, w, h);
     ao.blendIntensity = 0.85;
+    // The pass sees geometry, not the holes in a leaf: leave the leaves out of it.
+    const render = ao.render.bind(ao);
+    ao.render = (...args: Parameters<typeof render>) => {
+      const shown = this.landscape.foliage.map((o) => o.visible);
+      for (const o of this.landscape.foliage) o.visible = false;
+      render(...args);
+      this.landscape.foliage.forEach((o, i) => (o.visible = shown[i]!));
+    };
     ao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.4, thickness: 1.2, scale: 1, samples: 12 });
     return ao;
   }
@@ -1194,9 +1312,14 @@ export class TwinEngine {
       const target =
         this.focus === null || level <= this.focus ? { y: 0, o: 1 } : { y: 14 + (level - this.focus) * 3.5, o: 0 };
       const cur = this.levelFx.get(level) ?? { y: 0, o: 1 };
-      cur.y += (target.y - cur.y) * k;
-      cur.o += (target.o - cur.o) * k;
-      if (Math.abs(cur.o - target.o) < 0.002) cur.o = target.o;
+      if (cur.y !== target.y || cur.o !== target.o) {
+        cur.y += (target.y - cur.y) * k;
+        cur.o += (target.o - cur.o) * k;
+        if (Math.abs(cur.o - target.o) < 0.002) cur.o = target.o;
+        if (Math.abs(cur.y - target.y) < 0.004) cur.y = target.y;
+        this.stir();
+        this.shadowsDue = true;
+      }
       this.levelFx.set(level, cur);
       const g = this.building.levels.get(level);
       if (g) {
@@ -1231,6 +1354,7 @@ export class TwinEngine {
         edge = hot ? 1 : 0.18;
       }
       const color = hot ? GOLD : new THREE.Color(STATUS_COLOR[s]);
+      if (Math.abs(fill - v.fill.opacity) + Math.abs(tile - v.tile.opacity) + Math.abs(edge - v.edge.opacity) > 0.004) this.stir();
       v.fill.color.lerp(color, k);
       v.tile.color.lerp(color, k);
       v.fill.opacity += (fill - v.fill.opacity) * k;
@@ -1328,13 +1452,15 @@ export class TwinEngine {
       this.ao = null;
       this.quality = 'lite';
       this.cb.quality('lite');
-    } else if (ratio > 0.86) {
-      this.renderer.setPixelRatio(Math.max(0.85, ratio - 0.25));
+    } else if (ratio > 0.61) {
+      // Soft only while it moves: at rest the picture is drawn again at the screen's own resolution.
+      this.renderer.setPixelRatio(Math.max(0.6, ratio - 0.25));
       this.resize();
     } else if (this.atmosphere.sun.shadow.mapSize.x > 1024) {
       this.atmosphere.sun.shadow.mapSize.set(1024, 1024);
       this.atmosphere.sun.shadow.map?.dispose();
       this.atmosphere.sun.shadow.map = null;
+      this.shadowsDue = true;
     } else if (this.bloom.enabled) {
       this.bloom.enabled = false;
     }
@@ -1361,6 +1487,8 @@ export class TwinEngine {
     });
     this.mats.dispose();
     this.atmosphere.dispose();
+    this.landscape.dispose();
+    this.still3d?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
     el.remove();

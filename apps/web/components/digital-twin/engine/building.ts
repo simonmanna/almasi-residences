@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { planRect as P } from '@avida/types';
 import {
   ATRIUM,
   CANOPY,
   CORE,
+  EAST_WING,
   FLOOR_H,
   GALLERY,
   PARTS,
@@ -25,8 +27,9 @@ import {
   type Side,
   type Wall,
 } from '../../../lib/building-model';
-import { Bucket, pottedPlant, rand, slabGeometry, shrubGeometry, type V3 } from './geometry';
+import { Bucket, bush, frameGeometry, pottedPlant, rand, slabGeometry, type V3 } from './geometry';
 import type { Materials } from './materials';
+import { resetRooms, roomPanel } from './rooms';
 
 const F = FLOOR_H;
 /** Wall thickness, measured inward from the face the plans give. */
@@ -36,8 +39,8 @@ export const BUILDING_LEVELS = [0, 1, 2, 3, 4, 5] as const;
 export const ROOF_LEVEL = 5;
 export const BASEMENT_LEVEL = -1;
 
-const UV: Record<string, number> = { plaster: 0.3, slab: 0.3, walnut: 0.55, oak: 0.5, stone: 0.35, paving: 0.25, teak: 0.5, marble: 0.35, marbleDark: 0.35, wall: 0.3, charcoal: 0.3 };
-const NO_SHADOW = new Set(['glass', 'clearGlass', 'balustrade', 'card0', 'card1', 'card2', 'card3', 'downlight', 'led', 'scallop', 'sign', 'bulb', 'glowSprite', 'water', 'curtain']);
+const UV: Record<string, number> = { plaster: 0.3, slab: 0.3, walnut: 0.55, oak: 0.5, stone: 0.35, paving: 0.25, teak: 0.5, marble: 0.35, marbleDark: 0.35, wall: 0.3, charcoal: 0.3, frameTaupe: 0.3, frameSlate: 0.3 };
+const NO_SHADOW = new Set(['glass', 'clearGlass', 'balustrade', 'room', 'soffit', 'downlight', 'led', 'scallop', 'sign', 'signRoof', 'bulb', 'glowSprite', 'water', 'curtain']);
 
 export interface UnitRef {
   id: string;
@@ -78,8 +81,7 @@ function face(b: Bucket, key: string, side: Side, plane: number, u0: number, u1:
 }
 
 /** A flat panel facing out of a facade, d metres off its face. */
-function facePlane(b: Bucket, key: string, side: Side, plane: number, uc: number, yc: number, w: number, h: number, d: number) {
-  const g = new THREE.PlaneGeometry(w, h);
+function facePlane(b: Bucket, key: string, side: Side, plane: number, uc: number, yc: number, w: number, h: number, d: number, g: THREE.BufferGeometry = new THREE.PlaneGeometry(w, h)) {
   const m = new THREE.Matrix4();
   switch (side) {
     case 'S':
@@ -97,9 +99,6 @@ function facePlane(b: Bucket, key: string, side: Side, plane: number, uc: number
   }
   b.add(key, g, m);
 }
-
-let cardSeed = 0;
-const nextCard = () => `card${(cardSeed++ * 7 + (cardSeed >> 2)) % 4}`;
 
 function downlight(b: Bucket, x: number, y: number, z: number) {
   const g = new THREE.CircleGeometry(0.075, 16);
@@ -127,6 +126,11 @@ function rail(b: Bucket, side: Side, [x0, z0, x1, z1]: Rect, y: number) {
     side === 'S' ? [x0, z1 - t, x1, z1] : side === 'N' ? [x0, z0, x1, z0 + t] : side === 'E' ? [x1 - t, z0, x1, z1] : [x0, z0, x0 + t, z1];
   b.box('balustrade', a, y, c, d, y + 1.05, e);
   b.box('frame', a, y + 1.05, c, d, y + 1.09, e);
+}
+
+/** The underside of a balcony or an overhang, warmed by its own downlights. */
+function soffit(b: Bucket, [x0, z0, x1, z1]: Rect, inset = 0.12) {
+  b.box('soffit', x0 + inset, -0.012, z0 + 0.02, x1 - inset, 0, z1 - inset);
 }
 
 function balconySet(b: Bucket, x: number, z: number, y: number) {
@@ -168,7 +172,7 @@ function glaze(b: Bucket, w: Wall, o: Opening, a: number, c: number, y0: number,
     face(b, 'plaster', side, plane, a, c, s1, y1, -T, 0);
     face(b, 'glass', side, plane, a, c, s0, s1, -0.2, -0.18);
     face(b, 'frame', side, plane, a - 0.05, c + 0.05, s0 - 0.05, s0, -0.2, 0.05);
-    facePlane(b, nextCard(), side, plane, (a + c) / 2, (s0 + s1) / 2, c - a, s1 - s0, -0.9);
+    facePlane(b, 'room', side, plane, (a + c) / 2, (s0 + s1) / 2, c - a, s1 - s0, -0.24, roomPanel(c - a, s1 - s0, s0 - y0));
     return;
   }
   const r = o.recess ?? 0;
@@ -180,6 +184,10 @@ function glaze(b: Bucket, w: Wall, o: Opening, a: number, c: number, y0: number,
     g1 = c - 0.14;
     face(b, 'plaster', side, plane, a, g0, y0, y1, -r, 0);
     face(b, 'plaster', side, plane, g1, c, y0, y1, -r, 0);
+    // Lit from its own ceiling, which warms the reveals.
+    for (const [u0, u1] of [[g0, g0 + 0.012], [g1 - 0.012, g1]] as const) face(b, 'soffit', side, plane, u0, u1, y0, y1, -r, -T);
+    face(b, 'soffit', side, plane, g0, g1, y1 - 0.02, y1 - 0.008, -r, -T);
+    face(b, 'led', side, plane, g0 + 0.1, g1 - 0.1, y1 - 0.05, y1 - 0.022, -T - 0.05, -T - 0.02);
     face(b, 'plaster', side, plane, g0, g1, y1 - 0.3, y1, -T, 0);
     face(b, 'balustrade', side, plane, g0, g1, y0, y0 + 1.05, -0.1, -0.04);
     face(b, 'frame', side, plane, g0, g1, y0 + 1.05, y0 + 1.09, -0.11, -0.03);
@@ -195,19 +203,21 @@ function glaze(b: Bucket, w: Wall, o: Opening, a: number, c: number, y0: number,
     const u = g0 + ((g1 - g0) * i) / panes;
     face(b, 'frame', side, plane, u - 0.025, u + 0.025, y0, y1, -r - 0.16, -r - 0.08);
   }
-  if (!o.clear) facePlane(b, nextCard(), side, plane, (g0 + g1) / 2, (y0 + y1) / 2, g1 - g0 + 0.1, y1 - y0, -r - 0.95);
+  if (!o.clear) facePlane(b, 'room', side, plane, (g0 + g1) / 2, (y0 + y1) / 2, g1 - g0, y1 - y0, -r - 0.17, roomPanel(g1 - g0, y1 - y0));
 }
 
 function drawWall(b: Bucket, w: Wall, level: number, lit: boolean) {
   const y0 = SLAB;
   const y1 = F;
   // The short blank cheeks of the centre bay on the street face are lined in walnut.
+  // On the street face, walnut also lines the outer end of each wing.
+  const wing = level >= 1 && w.side === 'S' && w.to - w.from > 7;
   const cheek = level >= 1 && !w.openings.length && w.to - w.from < 1.2 && (w.side === 'E' || w.side === 'W') && w.from > 12;
   const solid = (a: number, c: number, timber: boolean) => {
     if (c - a < 0.03) return;
     if (timber) {
       face(b, 'walnut', w.side, w.plane, a, c, y0, y1, -T, 0.02);
-      for (let u = a + 0.08; u < c - 0.07; u += 0.22) face(b, 'walnut', w.side, w.plane, u, u + 0.07, y0, y1, 0.02, 0.07);
+      for (let u = a + 0.08; u < c - 0.07; u += 0.11) face(b, 'walnut', w.side, w.plane, u, u + 0.055, y0, y1, 0.02, 0.06);
       return;
     }
     face(b, 'plaster', w.side, w.plane, a, c, y0, y1, -T, 0);
@@ -219,26 +229,33 @@ function drawWall(b: Bucket, w: Wall, level: number, lit: boolean) {
     const c = Math.min(w.to, o.at + o.width / 2);
     const prev = w.openings[i - 1];
     // A pier between two windows of a home's street face, also in walnut.
-    const pier = i > 0 && w.side === 'S' && level >= 1 && !o.small && !prev?.small && a - cursor < 2;
-    solid(cursor, a, pier);
+    const pier = i > 0 && w.side === 'S' && level >= 1 && level % 2 === 0 && !o.small && !prev?.small && a - cursor < 2;
+    solid(cursor, a, pier || (wing && i === 0 && w.from < 0));
     glaze(b, w, o, a, c, y0, y1);
     cursor = c;
   });
-  solid(cursor, w.to, cheek);
+  solid(cursor, w.to, cheek || (wing && w.from > 0));
 }
 
 function drawBalcony(b: Bucket, bal: Balcony, level: number, seed: number) {
   const [x0, z0, x1, z1] = bal.rect;
-  b.box('slab', x0, 0, z0, x1, 0.3, z1);
+  // Where a rounded frame takes the slab's end, the slab stops short of the curve.
+  const wing = z1 === WEST_WING[3] && x1 - x0 > 8;
+  const s0 = wing && x0 === WEST_WING[0] && (level === 1 || level === 3) ? x0 + 0.6 : x0;
+  const s1 = wing && x1 === EAST_WING[2] && (level === 2 || level === 4) ? x1 - 0.6 : x1;
+  b.box('slab', s0, 0, z0, s1, 0.3, z1);
   for (const side of bal.rails) rail(b, side, bal.rect, 0.3);
-  if (level >= 1) soffitLights(b, bal.rect);
+  if (level >= 1) {
+    soffit(b, [s0, z0, s1, z1]);
+    soffitLights(b, bal.rect, -0.016);
+  }
   const alongX = x1 - x0 >= z1 - z0;
   const len = alongX ? x1 - x0 : z1 - z0;
   const depth = alongX ? z1 - z0 : x1 - x0;
   if (depth < 1.3 || len < 3) return;
   // Planting at either end, and a table where there is room for one.
   const at = (t: number): [number, number] => (alongX ? [x0 + len * t, (z0 + z1) / 2] : [(x0 + x1) / 2, z0 + len * t]);
-  [0.55 / len, 1 - 0.55 / len].forEach((t, i) => {
+  [1.05 / len, 1 - 1.05 / len].forEach((t, i) => {
     const [x, z] = at(t);
     pottedPlant(b, (seed + i) % 2 ? 'potDark' : 'potWhite', 'leaf', x, 0.3, z, 0.95, seed * 13 + i);
   });
@@ -253,7 +270,7 @@ function drawScreen(b: Bucket, s: Screen) {
   const { side, plane, from, to, depth } = s;
   const d0 = depth - 0.3;
   if (depth > 1) face(b, 'slab', side, plane, from, to, 0, 0.25, 0, depth);
-  for (let u = from + 0.15; u < to - 0.12; u += 0.5) face(b, 'plaster', side, plane, u, u + 0.12, 0.3, F, d0, depth);
+  for (let u = from + 0.15; u < to - 0.12; u += 0.24) face(b, 'frameTaupe', side, plane, u, u + 0.07, 0.3, F, d0 + 0.08, depth - 0.02);
   face(b, 'plaster', side, plane, from, to, F - 0.1, F, d0, depth);
   face(b, 'plaster', side, plane, from, to, 0.25, 0.37, d0, depth);
   // Returns back to the wall at either end.
@@ -284,12 +301,45 @@ function drawPlan(b: Bucket, plan: LevelPlan) {
   }
 }
 
-/** The rounded white band that gives the west wing's street face its rhythm. */
+/**
+ * The rounded frames of the supplied render: taupe around the west wing's
+ * balconies, slate around the east wing's, on alternate floors, each with a
+ * line of light tucked inside its front edge.
+ */
 function signature(b: Bucket, level: number) {
-  if (level === 1 || level === 3) {
-    const [x0, z0, x1, z1] = WEST_WING;
-    b.add('plaster', slabGeometry(x0 - 0.2, z0, x1 + 0.1, z1 + 0.3, -0.12, 0.42, 1.0, [true, true, false, false]));
-    b.box('led', x0 + 0.5, -0.15, z1 - 0.2, x1 - 0.5, -0.12, z1 - 0.05);
+  const west = level === 1 || level === 3;
+  const [x0, z0, x1, z1] = west ? WEST_WING : EAST_WING;
+  const a = x0 - (west ? 0.28 : 0.06);
+  const c = x1 + (west ? 0.06 : 0.28);
+  const front = z1 + 0.3;
+  const t = 0.36;
+  // The top floor's frame runs up into the roof's own edge.
+  const top = level === PENTHOUSE_LEVEL ? F + 0.02 : F + 0.34;
+  b.add(west ? 'frameTaupe' : 'frameSlate', frameGeometry(a, -0.1, c, top, t, 0.95, z0 + 0.02, front - z0 - 0.02));
+  b.box('led', a + 0.95, top - t - 0.045, front - 0.12, c - 0.95, top - t - 0.02, front - 0.08);
+  for (const x of [a + t + 0.02, c - t - 0.045]) b.box('led', x, 0.75, front - 0.12, x + 0.025, top - 0.95, front - 0.08);
+}
+
+/** On the west face, a frame two storeys tall ties the inset balconies between the fin screens together. */
+function westFrame(b: Bucket, level: number) {
+  if (level !== 2 && level !== 3) return;
+  const [x0, z0, x1, z1] = P(-3.2, 6.8, -2.55, 15.75);
+  const t = 0.34;
+  for (const z of [z0, z1 - t]) b.box('frameTaupe', x0, 0, z, x1, F, z + t);
+  for (const z of [z0 + t + 0.01, z1 - t - 0.035]) b.box('led', x0 + 0.1, level === 2 ? t : 0, z, x0 + 0.14, level === 3 ? F - t : F, z + 0.025);
+  if (level === 2) b.box('frameTaupe', x0, 0, z0, x1, t, z1);
+  else {
+    b.box('frameTaupe', x0, F - t, z0, x1, F, z1);
+    b.box('led', x0 + 0.1, F - t - 0.035, z0 + t, x0 + 0.14, F - t - 0.01, z1 - t);
+  }
+}
+
+/** Upright louvres shade the inner ends of the penthouse terraces, as in the render. */
+function louvres(b: Bucket) {
+  for (const [x0, x1] of [[WEST_WING[2] - 1.5, WEST_WING[2] - 0.05], [EAST_WING[0] - 1.3, EAST_WING[0] - 0.1]] as const) {
+    const z = WEST_WING[3] - 0.16;
+    for (let x = x0; x < x1; x += 0.125) b.box('louvre', x, 0.3, z - 0.1, x + 0.06, F, z + 0.04);
+    b.box('louvre', x0 - 0.04, 0.3, z - 0.1, x1 + 0.04, 0.38, z + 0.05);
   }
 }
 
@@ -298,7 +348,9 @@ function residentialLevel(b: Bucket, level: number) {
   if (!plan) return;
   drawPlan(b, plan);
   signature(b, level);
+  westFrame(b, level);
   if (level === PENTHOUSE_LEVEL) {
+    louvres(b);
     // Posts under the pergola along the east terrace.
     const [, z0, x1, z1] = ROOF_PLAN.pergola;
     for (let z = z0 + 0.3; z <= z1; z += (z1 - z0 - 0.6) / 4) b.box('charcoal', x1 - 0.22, 0.3, z - 0.07, x1 - 0.08, F, z + 0.07);
@@ -329,11 +381,11 @@ function canopy(b: Bucket) {
   rand(404);
   for (let i = 0; i < 14; i++) {
     const a = (i / 13) * Math.PI;
-    const g = shrubGeometry(i + 3);
-    g.scale(0.5 + rand() * 0.25, 0.45 + rand() * 0.3, 0.5);
-    g.translate(cx + Math.cos(a) * (half - 0.9), 3.58, z0 + 0.5 + Math.sin(a) * (depth - 1.3));
-    b.add(i % 4 === 0 ? 'flower' : 'hedge', g);
+    bush(b, i % 4 === 0 ? 'flower' : 'hedge', cx + Math.cos(a) * (half - 0.9), 3.62, z0 + 0.5 + Math.sin(a) * (depth - 1.3), [0.5 + rand() * 0.25, 0.5 + rand() * 0.35, 0.5], i + 3, 26);
   }
+  // A line of light under the canopy's rim.
+  const rim = slabGeometry(x0 + 0.12, z0, x1 - 0.12, z1 - 0.12, 3.02, 3.05, Math.min(half, depth) - 0.32, [true, true, false, false]);
+  b.add('led', rim);
   // Walnut cheeks either side of the porch.
   const porch = PARTS.find((p) => p.label === 'Reception')!.rect;
   b.box('walnut', porch[0] - 0.05, SLAB, z0 - 0.55, porch[0] + 0.35, F, z0);
@@ -487,11 +539,8 @@ function courtyard(b: Bucket) {
   for (const [a, c, d, e] of [[x0, z0, x1, z0 + 0.15], [x0, z1 - 0.15, x1, z1], [x0, z0, x0 + 0.15, z1], [x1 - 0.15, z0, x1, z1]] as const) b.box('stone', a, y, c, d, y + 0.35, e);
   rand(808);
   for (let i = 0; i < 16; i++) {
-    const g = shrubGeometry(i + 40);
-    const s = 0.45 + rand() * 0.35;
-    g.scale(s, s * 0.8, s);
-    g.translate(x0 + 0.7 + rand() * (x1 - x0 - 1.4), y + 0.4, z0 + 0.7 + (i / 15) * (z1 - z0 - 1.4));
-    b.add(i % 5 === 0 ? 'flower' : 'hedge', g);
+    const k = 0.45 + rand() * 0.35;
+    bush(b, i % 5 === 0 ? 'flower' : 'hedge', x0 + 0.7 + rand() * (x1 - x0 - 1.4), y + 0.4, z0 + 0.7 + (i / 15) * (z1 - z0 - 1.4), [k, k * 0.8, k], i + 40);
   }
   for (const t of [0.22, 0.78]) pottedPlant(b, 'potDark', 'leaf', (x0 + x1) / 2, y + 0.2, z0 + (z1 - z0) * t, 2.4, 60 + t * 10);
 }
@@ -506,8 +555,9 @@ function roofLevel(b: Bucket) {
   }
   // The slab carries on over the street and north terraces of the penthouses, lit from its soffit.
   for (const o of ROOF_PLAN.overhangs) {
-    b.box('slab', o[0] - 0.08, 0, o[1] - 0.08, o[2] + 0.08, 0.3, o[3] + 0.08);
-    soffitLights(b, o);
+    b.box('frameSlate', o[0] - 0.3, 0, o[1] - 0.08, o[2] + 0.3, 0.46, o[3] + 0.3);
+    soffit(b, o, 0.05);
+    soffitLights(b, o, -0.016);
   }
   // A pergola of walnut slats over the east terrace, on a charcoal edge beam.
   {
@@ -539,10 +589,17 @@ function roofLevel(b: Bucket) {
   {
     const { z, from, to } = ROOF_PLAN.sign;
     const w = to - from;
-    b.rounded('plaster', [(from + to) / 2, r + 1.7, z], [w, 3.4, 0.9], 0.25);
-    const sign = new THREE.PlaneGeometry(w - 0.9, (w - 0.9) / 6.4);
-    sign.translate((from + to) / 2, r + 1.9, z + 0.47);
-    b.add('sign', sign);
+    const h = 2.9;
+    const y = r + 0.5;
+    const cx = (from + to) / 2;
+    // A white surround with rounded shoulders, a halo of light inside it, and the bronze panel.
+    b.add('slab', frameGeometry(from, y, to, y + h, 0.2, 0.5, z - 0.3, 0.75));
+    b.add('led', frameGeometry(from + 0.2, y + 0.2, to - 0.2, y + h - 0.2, 0.05, 0.34, z + 0.26, 0.04));
+    b.box('charcoal', from + 0.18, y + 0.18, z - 0.25, to - 0.18, y + h - 0.18, z + 0.24);
+    const panel = new THREE.PlaneGeometry(w - 0.62, (w - 0.62) / 3);
+    panel.translate(cx, y + h / 2, z + 0.26);
+    b.add('signRoof', panel);
+    b.box('slab', from + 0.3, r, z - 0.3, to - 0.3, y + 0.1, z + 0.3);
   }
   pottedPlant(b, 'potDark', 'leaf', ROOF_PLAN.overrun[2] + 1.5, r, ROOF_PLAN.overrun[3] - 0.5, 1.4, 9);
 }
@@ -585,7 +642,7 @@ export class Building {
 
   /** `basement` also draws the parking level, for a view that can look below ground. */
   build(opts: { basement?: boolean } = {}) {
-    cardSeed = 0;
+    resetRooms();
     const levels: number[] = opts.basement ? [BASEMENT_LEVEL, ...BUILDING_LEVELS] : [...BUILDING_LEVELS];
     for (const level of levels) {
       const g = new THREE.Group();
@@ -600,8 +657,8 @@ export class Building {
         uvScale: (k) => UV[k] ?? null,
         shadows: (k) => ({ cast: !NO_SHADOW.has(k), receive: !NO_SHADOW.has(k) }),
       });
-      this.cards.set(level, meshes.filter((m) => m.name.startsWith('card')));
-      for (const m of meshes) if (m.name === 'plaster' || m.name === 'slab' || m.name === 'walnut' || m.name === 'charcoal') this.occluders.push(m);
+      this.cards.set(level, meshes.filter((m) => m.name === 'room'));
+      for (const m of meshes) if (m.name === 'plaster' || m.name === 'slab' || m.name === 'walnut' || m.name === 'charcoal' || m.name.startsWith('frame')) this.occluders.push(m);
       this.levels.set(level, g);
       this.root.add(g);
     }

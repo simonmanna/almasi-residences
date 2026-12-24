@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { Palette, PlanItem, Rect, TourRoom, TourScene } from '../../../lib/digital-twin';
 import { roomRects } from '../../../lib/tour-nav';
-import { Bucket, pottedPlant, rand } from './geometry';
-import { armchair, art, at, basin, bed, books, curtain, diningChair, floorLamp, flowers, globe, nightstand, olive, sofa, stool, wc, type Furnish, type Kit } from './penthouse';
+import { Bucket, bush, rand } from './geometry';
+import { armchair, art, at, basin, bed, books, curtain, diningChair, floorLamp, flowers, globe, nightstand, olive, plant, sofa, stool, wc, type Furnish, type Kit } from './penthouse';
 
 // Furnishes a home from its plan (lib/residence-plans.ts): each piece the
 // sheet draws, modelled facing +z in its own frame, then set where it stands.
@@ -328,17 +328,11 @@ function planter(b: Bucket, it: PlanItem, seed: number) {
   rand(seed);
   const along = x1 - x0 > z1 - z0;
   const len = along ? x1 - x0 : z1 - z0;
-  for (let u = 0.12; u < len - 0.06; u += 0.17) {
-    const g = new THREE.IcosahedronGeometry(0.13 + rand() * 0.07, 2);
-    const p = g.attributes.position!;
-    for (let i = 0; i < p.count; i++) {
-      const j = 1 + 0.16 * Math.sin(p.getX(i) * 53 + p.getY(i) * 41 + p.getZ(i) * 47 + u * 9);
-      p.setXYZ(i, p.getX(i) * j, p.getY(i) * j * (0.9 + rand() * 0.02), p.getZ(i) * j);
-    }
-    g.computeVertexNormals();
+  for (let u = 0.12; u < len - 0.06; u += 0.24) {
+    const r = 0.17 + rand() * 0.07;
     const off = (rand() - 0.5) * 0.1;
-    g.translate(along ? x0 + u : (x0 + x1) / 2 + off, 0.52 + rand() * 0.1, along ? (z0 + z1) / 2 + off : z0 + u);
-    b.add(rand() > 0.86 ? 'flower' : 'hedge', g);
+    const y = 0.52 + rand() * 0.1;
+    bush(b, rand() > 0.86 ? 'flower' : 'hedge', along ? x0 + u : (x0 + x1) / 2 + off, y, along ? (z0 + z1) / 2 + off : z0 + u, [r, r * 0.95, r], seed + Math.round(u * 100), 12);
   }
 }
 
@@ -479,7 +473,7 @@ export const furnishPlan: Furnish = ({ b, c, root, mats, scene, lights }) => {
       case 'wc': wc(at(b, it.x - Math.sin(it.ry) * (it.d / 2), it.z - Math.cos(it.ry) * (it.d / 2), it.ry)); break;
       case 'washer': washer(k, it, ctx); break;
       case 'frontdoor': frontDoor(k, it); break;
-      case 'plant': pottedPlant(b, i % 2 ? 'potWhite' : 'potDark', 'leaf', it.x, 0, it.z, it.h ?? 1.3, ctx.seed); break;
+      case 'plant': plant(b, scene, i % 2 ? 'potWhite' : 'potDark', it.x, it.z, it.h ?? 1.3, ctx.seed); break;
       case 'olive': olive(b, it.x, it.z, 0.72, ctx.seed); break;
       case 'lamp': floorLamp(at(b, 0, 0), it.x, it.z); lights.push({ p: [it.x, 1.6, it.z], intensity: 1.2, distance: 4 }); break;
       case 'bistro': bistro(k, it, ctx); break;

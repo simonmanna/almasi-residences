@@ -24,7 +24,7 @@ export const PLACES: readonly { id: Exclude<Place, 'residence'>; name: string; c
     id: 'exterior',
     name: 'The building',
     caption: 'Residences above Kimihurura.',
-    shot: { position: [-33, 19, 59], target: [0, 8.5, 2] },
+    shot: { position: [-27, 4.6, 47], target: [0.5, 8.5, 5] },
   },
   {
     id: 'arrival',

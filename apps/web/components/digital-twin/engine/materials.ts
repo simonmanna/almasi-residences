@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as T from './textures';
+import { roomMaterial } from './rooms';
 
 type Glow = 'interior' | 'lamp' | 'pool' | 'sign' | 'garden';
 
@@ -25,7 +26,16 @@ export class Materials {
   private finish: T.Timber = 'oak';
   private timbers = new Map<string, THREE.Texture>();
 
+  /** Settles once every photograph has arrived, or failed to. */
+  readonly ready: Promise<unknown>;
+
   constructor(maxAnisotropy: number) {
+    const arrivals: Promise<void>[] = [];
+    const photo = (name: T.Photo, repeat?: [number, number]) => {
+      let t!: THREE.Texture;
+      arrivals.push(new Promise<void>((r) => (t = T.photo(name, () => r()))));
+      return tex(t, repeat);
+    };
     this.anisotropy = Math.min(8, maxAnisotropy);
     const tex = <X extends THREE.Texture>(t: X, repeat?: [number, number]) => {
       t.anisotropy = this.anisotropy;
@@ -39,14 +49,18 @@ export class Materials {
     const teak = tex(T.woodTexture('teak'));
     const marble = tex(T.marbleTexture());
     const marbleDark = tex(T.marbleTexture(true));
-    const paving = tex(T.pavingTexture());
-    const travertine = tex(T.pavingTexture([206, 188, 160]));
+    const paving = photo('paving');
+    const pavingNormal = photo('paving-normal');
+    const plasterNormal = photo('plaster-normal');
     const stoneNormal = tex(T.normalFromNoise(8, 3));
-    const foliage = tex(T.foliageTexture());
-    const foliageNormal = tex(T.normalFromNoise(24, 5));
+    const foliage = photo('foliage');
+    const bloom = photo('bloom');
+    const leaf = photo('leaf');
+    const frond = photo('frond');
+    const bark = photo('bark');
     this.waterNormal = tex(T.normalFromNoise(6, 6));
-    const cards = [0, 1, 2, 3].map((i) => tex(T.interiorCardTexture(i)));
     const sign = tex(T.signTexture('ALMASI RESIDENCE'));
+    const pylon = tex(T.pylonTexture('ALMASI RESIDENCE'));
     const scallop = tex(T.scallopTexture());
     const glow = tex(T.glowTexture());
     const boucle = tex(T.fabricTexture([236, 230, 219]));
@@ -61,21 +75,36 @@ export class Materials {
 
     const std = (p: THREE.MeshStandardMaterialParameters) => () => new THREE.MeshStandardMaterial(p);
     const phys = (p: THREE.MeshPhysicalMaterialParameters) => () => new THREE.MeshPhysicalMaterial(p);
+    // Leaves are lit as part of a crown, so both sides of a card take the crown's normal, and a little light comes through.
+    const leafy = (p: THREE.MeshStandardMaterialParameters) => () => {
+      const m = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, envMapIntensity: 0.8, ...p });
+      m.alphaToCoverage = true;
+      m.onBeforeCompile = (s) => {
+        s.fragmentShader = s.fragmentShader.replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal;');
+      };
+      m.customProgramCacheKey = () => 'leafy';
+      return m;
+    };
     const light = (r: number, g: number, b: number) => () => new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), toneMapped: true });
 
     const defs: Record<string, Entry> = {
       // Architecture.
-      plaster: { make: std({ color: '#F3EFE8', map: plaster, roughness: 0.86, normalMap: stoneNormal, normalScale: new THREE.Vector2(0.15, 0.15) }) },
-      slab: { make: std({ color: '#F6F3EE', map: plaster, roughness: 0.8 }) },
+      plaster: { make: std({ color: '#EDE9E2', map: plaster, roughness: 0.9, normalMap: plasterNormal, normalScale: new THREE.Vector2(0.5, 0.5) }) },
+      slab: { make: std({ color: '#F1EDE6', map: plaster, roughness: 0.82, normalMap: plasterNormal, normalScale: new THREE.Vector2(0.3, 0.3) }) },
+      // The two framing colours of the supplied render, and the undersides their downlights warm.
+      frameTaupe: { make: std({ color: '#A79A8A', map: plaster, roughness: 0.62, normalMap: plasterNormal, normalScale: new THREE.Vector2(0.25, 0.25) }) },
+      frameSlate: { make: std({ color: '#77736E', map: plaster, roughness: 0.6, normalMap: plasterNormal, normalScale: new THREE.Vector2(0.25, 0.25) }) },
+      louvre: { make: std({ color: '#DAD5CC', roughness: 0.5, metalness: 0.1 }) },
+      soffit: { make: std({ color: '#EFE6D8', roughness: 0.85, emissive: '#FFC083' }), glow: 'lamp', base: 0.2 },
       charcoal: { make: std({ color: '#4A4C50', roughness: 0.5, metalness: 0.15 }) },
-      walnut: { make: std({ color: '#FFFFFF', map: walnut, roughness: 0.52 }) },
+      walnut: { make: std({ color: '#C9B3A6', map: walnut, roughness: 0.55 }) },
       oak: { make: std({ color: '#FFFFFF', map: oak, roughness: 0.55 }) },
       teak: { make: std({ color: '#FFFFFF', map: teak, roughness: 0.7 }) },
       frame: { make: std({ color: '#23221F', roughness: 0.35, metalness: 0.7 }) },
       brass: { make: std({ color: '#C8A064', roughness: 0.28, metalness: 1 }) },
       steel: { make: std({ color: '#B9BCBE', roughness: 0.3, metalness: 1 }) },
-      stone: { make: std({ color: '#FFFFFF', map: travertine, roughness: 0.78, normalMap: stoneNormal, normalScale: new THREE.Vector2(0.3, 0.3) }) },
-      paving: { make: std({ color: '#FFFFFF', map: paving, roughness: 0.72 }) },
+      stone: { make: std({ color: new THREE.Color(1.7, 1.5, 1.26), map: paving, roughness: 0.82, normalMap: stoneNormal, normalScale: new THREE.Vector2(0.3, 0.3) }) },
+      paving: { make: std({ color: new THREE.Color(1.35, 1.28, 1.18), map: paving, roughness: 0.74, normalMap: pavingNormal, normalScale: new THREE.Vector2(0.8, 0.8) }) },
       glass: {
         make: phys({
           color: '#1E2A2F',
@@ -89,15 +118,13 @@ export class Materials {
         }),
       },
       clearGlass: {
-        make: phys({ color: '#D8E6E8', roughness: 0.02, transparent: true, opacity: 0.12, envMapIntensity: 1.4, depthWrite: false, side: THREE.DoubleSide }),
+        make: phys({ color: '#7E9294', roughness: 0.02, transparent: true, opacity: 0.1, envMapIntensity: 1.4, depthWrite: false, side: THREE.DoubleSide }),
       },
       balustrade: {
-        make: phys({ color: '#CFE3E5', roughness: 0.03, transparent: true, opacity: 0.2, envMapIntensity: 1.5, depthWrite: false, side: THREE.DoubleSide }),
+        make: phys({ color: '#6F8A8C', roughness: 0.03, transparent: true, opacity: 0.13, envMapIntensity: 2.4, depthWrite: false, side: THREE.DoubleSide }),
       },
-      card0: { make: std({ color: '#000000', emissive: '#FFFFFF', emissiveMap: cards[0], map: cards[0] }), glow: 'interior', base: 0.6 },
-      card1: { make: std({ color: '#000000', emissive: '#FFFFFF', emissiveMap: cards[1], map: cards[1] }), glow: 'interior', base: 0.55 },
-      card2: { make: std({ color: '#000000', emissive: '#FFFFFF', emissiveMap: cards[2], map: cards[2] }), glow: 'interior', base: 0.5 },
-      card3: { make: std({ color: '#000000', emissive: '#FFFFFF', emissiveMap: cards[3], map: cards[3] }), glow: 'interior', base: 0.62 },
+      room: { make: roomMaterial, glow: 'interior', base: 1 },
+      signRoof: { make: std({ color: '#FFFFFF', map: pylon, emissive: '#FFFFFF', emissiveMap: pylon, roughness: 0.35, metalness: 0.2 }), glow: 'sign', base: 1.5 },
       sign: { make: std({ color: '#FFFFFF', map: sign, emissive: '#FFFFFF', emissiveMap: sign, roughness: 0.5 }), glow: 'sign', base: 1.6 },
       downlight: { make: light(3.2, 2.4, 1.6), glow: 'lamp', base: 1 },
       led: { make: light(2.2, 1.55, 0.95), glow: 'lamp', base: 1 },
@@ -121,28 +148,36 @@ export class Materials {
         base: 1,
       },
       // Landscape.
-      leaf: { make: std({ color: '#3E6A36', roughness: 0.75, side: THREE.DoubleSide }) },
-      palmLeaf: { make: std({ color: '#4E7A3A', roughness: 0.7, side: THREE.DoubleSide }) },
-      bark: { make: std({ color: '#6B5846', roughness: 0.95 }) },
-      canopy: { make: std({ color: '#FFFFFF', map: foliage, normalMap: foliageNormal, normalScale: new THREE.Vector2(1.2, 1.2), roughness: 0.92 }) },
-      hedge: { make: std({ color: '#5E8A4E', map: foliage, normalMap: foliageNormal, roughness: 0.95 }) },
-      flower: { make: std({ color: '#D65B96', map: foliage, normalMap: foliageNormal, roughness: 0.85 }) },
+      leaf: { make: leafy({ color: '#C4D0B4', map: leaf, roughness: 0.72, alphaTest: 0.4, envMapIntensity: 0.45 }) },
+      stem: { make: std({ color: '#5F7440', roughness: 0.7 }) },
+      soil: { make: std({ color: '#2E241C', roughness: 1 }) },
+      palmLeaf: { make: leafy({ color: '#D3DCBE', map: frond, roughness: 0.5, alphaTest: 0.32 }) },
+      bark: { make: std({ color: '#A89A8A', map: bark, roughness: 0.95 }) },
+      canopy: { make: leafy({ color: '#FFFFFF', map: foliage, roughness: 0.72, alphaTest: 0.36, vertexColors: true }) },
+      hedge: { make: leafy({ color: '#C9D2BC', map: foliage, roughness: 0.68, alphaTest: 0.36, vertexColors: true }) },
+      flower: { make: leafy({ color: '#F0D2DC', map: bloom, roughness: 0.75, alphaTest: 0.36, vertexColors: true }) },
+      clay: { make: std({ color: '#5E3B2E', roughness: 0.85, normalMap: stoneNormal }) },
+      clayFar: { make: std({ color: '#FFFFFF', roughness: 0.9 }) },
+      green: { make: std({ color: '#FFFFFF', roughness: 1 }) },
+      'paint-line': { make: std({ color: '#C9C7C0', roughness: 0.7 }) },
+      foliageCore: { make: std({ color: '#1B2614', roughness: 1 }) },
+      blade: { make: std({ color: '#5E7A35', roughness: 0.8, side: THREE.DoubleSide }) },
       potWhite: { make: std({ color: '#E9E4DC', roughness: 0.5 }) },
       potDark: { make: std({ color: '#3C3B39', roughness: 0.55 }) },
       water: {
         make: phys({
-          color: '#46B3C2',
+          color: '#2E93A4',
           roughness: 0.04,
           metalness: 0,
           transparent: true,
-          opacity: 0.88,
+          opacity: 0.72,
           normalMap: this.waterNormal,
           normalScale: new THREE.Vector2(0.35, 0.35),
           envMapIntensity: 1.3,
           emissive: '#1A8A99',
         }),
         glow: 'pool',
-        base: 0.55,
+        base: 0.3,
       },
       poolTile: { make: std({ color: '#7FC9CF', roughness: 0.35, emissive: '#1C6F7A' }), glow: 'pool', base: 0.4 },
       // Interior.
@@ -190,13 +225,16 @@ export class Materials {
       },
       bottle: { make: phys({ color: '#2E1B14', roughness: 0.08, clearcoat: 1 }) },
       paint: { make: phys({ color: '#1C1F22', roughness: 0.25, metalness: 0.6, clearcoat: 1, clearcoatRoughness: 0.05 }) },
-      paintWhite: { make: phys({ color: '#E9EAEC', roughness: 0.25, metalness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 }) },
+      paintWhite: { make: phys({ color: '#E9EAEC', roughness: 0.3, metalness: 0.25, clearcoat: 1, clearcoatRoughness: 0.04 }) },
+      chrome: { make: std({ color: '#C9CCD0', roughness: 0.18, metalness: 1 }) },
+      carGlass: { make: phys({ color: '#0A0D10', roughness: 0.03, clearcoat: 1, envMapIntensity: 1.5 }) },
       tyre: { make: std({ color: '#151515', roughness: 0.9 }) },
       tail: { make: light(4, 0.25, 0.2), glow: 'lamp', base: 1 },
       grass: { make: std({ color: '#FFFFFF', roughness: 1 }) },
       asphalt: { make: std({ color: '#FFFFFF', roughness: 0.4 }) },
     };
     for (const [k, v] of Object.entries(defs)) this.defs.set(k, v);
+    this.ready = Promise.all(arrivals);
   }
 
   /** Shared material (landscape, interior). */

@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { useTheme } from '../layout/useTheme';
 import { Building, type UnitRef } from '../digital-twin/engine/building';
+import { instanced, treeGeometry } from '../digital-twin/engine/geometry';
 import { Materials } from '../digital-twin/engine/materials';
 import {
   FLOOR_H,
@@ -156,7 +157,14 @@ function Architecture({ residences, focusLevel }: { residences: Residence[]; foc
     const building = new Building(mats);
     building.build({ basement: true });
     mats.setGlow(GLOW);
-    return { mats, building };
+    // The same trees as on the 3D Design page, in the light version it draws at a distance.
+    const trees = new THREE.Group();
+    [3, 11, 29].forEach((kind, k) => {
+      const { wood, crown } = treeGeometry(kind, 150);
+      const some = TREES.filter((_, i) => i % 3 === k).map((t, i) => ({ p: [t.x, -0.5, t.z] as [number, number, number], s: t.r * 1.25, ry: i * 2.4 }));
+      trees.add(instanced(crown, mats.get('canopy'), some), instanced(wood, mats.get('bark'), some));
+    });
+    return { mats, building, trees };
   }, [gl]);
 
   // Reflections for the glass and the metals, from a neutral studio rather than a sky this view does not draw.
@@ -174,7 +182,7 @@ function Architecture({ residences, focusLevel }: { residences: Residence[]; foc
 
   useEffect(
     () => () => {
-      model.building.root.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+      for (const part of [model.building.root, model.trees]) part.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
       model.mats.dispose();
     },
     [model],
@@ -210,7 +218,12 @@ function Architecture({ residences, focusLevel }: { residences: Residence[]; foc
     model.mats.tick(state.clock.elapsedTime);
   });
 
-  return <primitive object={model.building.root} />;
+  return (
+    <>
+      <primitive object={model.building.root} />
+      <primitive object={model.trees} />
+    </>
+  );
 }
 
 function ParkingCars({ count }: { count: number }) {
@@ -432,21 +445,7 @@ function Site({ focusLevel }: { focusLevel: number | null }) {
     () => new THREE.MeshStandardMaterial({ color: '#1C1D1A', roughness: 1, transparent: true }),
     [],
   );
-  const foliage = useRef<THREE.InstancedMesh>(null);
-  const trunks = useRef<THREE.InstancedMesh>(null);
 
-  useEffect(() => {
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    TREES.forEach((t, i) => {
-      m.compose(new THREE.Vector3(t.x, 1.6 + t.r, t.z), q, new THREE.Vector3(t.r, t.r * 1.1, t.r));
-      foliage.current?.setMatrixAt(i, m);
-      m.compose(new THREE.Vector3(t.x, 0.9, t.z), q, new THREE.Vector3(1, 1, 1));
-      trunks.current?.setMatrixAt(i, m);
-    });
-    if (foliage.current) foliage.current.instanceMatrix.needsUpdate = true;
-    if (trunks.current) trunks.current.instanceMatrix.needsUpdate = true;
-  }, []);
   useEffect(() => () => ground.dispose(), [ground]);
 
   // Looking at the basement means looking through the ground.
@@ -476,14 +475,6 @@ function Site({ focusLevel }: { focusLevel: number | null }) {
           <meshBasicMaterial color="#6F6C64" />
         </mesh>
       ))}
-      <instancedMesh ref={foliage} args={[undefined, undefined, TREES.length]} castShadow>
-        <sphereGeometry args={[1, 14, 10]} />
-        <meshStandardMaterial color="#34402F" roughness={1} />
-      </instancedMesh>
-      <instancedMesh ref={trunks} args={[undefined, undefined, TREES.length]}>
-        <cylinderGeometry args={[0.14, 0.18, 1.8, 6]} />
-        <meshStandardMaterial color="#3B2F25" roughness={1} />
-      </instancedMesh>
     </group>
   );
 }

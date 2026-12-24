@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import { Bucket, canopyGeometry, instanced, palmGeometry, rand, shrubGeometry, type V3 } from './geometry';
+import { Bucket, instanced, palmGeometry, rand, shrubCore, shrubGeometry, treeGeometry, tuftGeometry, wholeTile, type V3 } from './geometry';
 import type { Materials } from './materials';
 import * as T from './textures';
+import { StreetMirror, wetRoad } from './reflection';
+import { roomPanel } from './rooms';
+import { suv } from './vehicles';
 import { FOOTPRINT, STREET_FACE_Z } from '../../../lib/building-model';
 
 /**
@@ -16,12 +19,25 @@ const STREET = { walk: 25, kerb: 26.5, far: 37.9, farWalk: 39.4 } as const;
 const GATE = { x0: -6.2, x1: 4 } as const;
 
 const inSite = (x: number, z: number) => x > PLOT.x0 - 1.5 && x < PLOT.x1 + 1.5 && z > PLOT.z0 - 2 && z < STREET.walk;
+/** The houses next door, [x, z, width, depth, storeys]: illustrative, not surveyed. */
+const HOUSES = [
+  [38, 6, 12, 10, 2], [58, -14, 13, 11, 2], [36, -30, 11, 10, 2], [78, 8, 12, 11, 2], [-38, -8, 11, 11, 2], [-60, 6, 13, 11, 2],
+  [-44, -38, 12, 10, 2], [8, -52, 14, 10, 2], [-16, -60, 12, 11, 2], [64, -48, 13, 11, 2], [-84, -24, 12, 11, 2],
+  [-88, 56, 12, 10, 2], [2, 56, 14, 10, 1], [34, 55, 12, 10, 2], [66, 54, 13, 10, 2], [-62, 56, 13, 11, 1],
+] as const;
+const inHouse = (x: number, z: number) => HOUSES.some(([hx, hz, w, d]) => Math.abs(x - hx) < w / 2 + 2.6 && Math.abs(z - hz) < d / 2 + 2.6);
+/** Kept clear of trees and houses, so the building is seen whole from across the street; phones stand further back. */
+const inView = (x: number, z: number) => x > -54 && x < 22 && z > 14 && z < 78;
 const inStreet = (z: number) => z > STREET.walk - 1.5 && z < STREET.farWalk + 2.5;
 
 /** Everything outside the building: grounds, street, gardens, and the hills of Kigali beyond. */
 export class Landscape {
   readonly near = new THREE.Group();
   readonly far = new THREE.Group();
+  /** Everything drawn as leaf cards; passes that see only solid quads leave it out. */
+  readonly foliage: THREE.Object3D[] = [];
+  readonly road = new THREE.Group();
+  readonly mirror = new StreetMirror(0.01);
   private cityLights!: THREE.Points;
   private windows!: THREE.MeshStandardMaterial;
   private sway: { mesh: THREE.InstancedMesh; base: THREE.Matrix4[]; phase: number[] }[] = [];
@@ -35,17 +51,28 @@ export class Landscape {
     this.ground();
     this.street();
     this.gardens(quality);
+    this.neighbours();
     this.cars();
     this.hills(quality);
   }
 
   private ground() {
-    const grass = T.grassTexture();
-    grass.repeat.set(90, 90);
-    const g = new THREE.Mesh(
-      new THREE.CircleGeometry(700, 96).rotateX(-Math.PI / 2),
-      this.mats.own(new THREE.MeshStandardMaterial({ map: grass, color: '#B8C4A8', roughness: 1 }), grass),
-    );
+    const grass = T.photo('grass');
+    const blades = T.photo('grass-normal');
+    grass.repeat.set(330, 330);
+    blades.repeat.set(330, 330);
+    this.mats.own(new THREE.MeshBasicMaterial(), blades);
+    const lawn = new THREE.MeshStandardMaterial({ map: grass, normalMap: blades, normalScale: new THREE.Vector2(1.2, 1.2), color: '#C9D2B0', roughness: 0.95, envMapIntensity: 0.6 });
+    // One photograph repeated 330 times shows; the same one at another scale over it does not.
+    lawn.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+vec3 broad = texture2D(map, vMapUv * 0.073 + 0.31).rgb; vec3 wide = texture2D(map, vMapUv * 0.0113).rgb;
+diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
+      );
+    };
+    const g = new THREE.Mesh(new THREE.CircleGeometry(700, 96).rotateX(-Math.PI / 2), this.mats.own(lawn, grass));
     g.position.y = -0.05;
     g.receiveShadow = true;
     this.near.add(g);
@@ -67,26 +94,29 @@ export class Landscape {
   }
 
   private street() {
-    const asphalt = T.asphaltTexture();
-    asphalt.repeat.set(60, 1.5);
-    const rough = T.puddleRoughness();
-    rough.repeat.set(24, 1);
     const width = STREET.far - STREET.kerb;
     const mid = (STREET.kerb + STREET.far) / 2;
-    const road = new THREE.Mesh(
-      new THREE.PlaneGeometry(900, width).rotateX(-Math.PI / 2),
-      this.mats.own(new THREE.MeshStandardMaterial({ map: asphalt, roughnessMap: rough, roughness: 1, color: '#9A9A9A', envMapIntensity: 1.4 }), asphalt),
-    );
+    const asphalt = T.photo('asphalt');
+    const grit = T.photo('asphalt-normal');
+    for (const t of [asphalt, grit]) t.repeat.set(900 / 4, width / 4);
+    const rough = T.puddleRoughness();
+    rough.repeat.set(900 / 26, width / 22);
+    this.mats.own(new THREE.MeshBasicMaterial(), grit);
+    const surface = new THREE.MeshStandardMaterial({ map: asphalt, normalMap: grit, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: rough, roughness: 1, color: '#9DA0A6', envMapIntensity: 1 });
+    wetRoad(surface, this.mirror);
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(900, width).rotateX(-Math.PI / 2), this.mats.own(surface, asphalt));
     this.mats.own(new THREE.MeshBasicMaterial(), rough);
     road.position.set(0, 0.01, mid);
     road.receiveShadow = true;
-    this.near.add(road);
+    this.road.add(road);
+    this.near.add(this.road);
 
     const b = new Bucket();
     // A 1.5 m walkway either side of the asphalt.
     b.box('paving', -450, -0.04, STREET.far, 450, 0.08, STREET.farWalk);
     b.box('paving', -450, -0.04, STREET.walk, 450, 0.06, STREET.kerb);
-    for (let x = -300; x < 300; x += 7) b.box('potWhite', x, 0.011, mid - 0.08, x + 3.2, 0.02, mid + 0.08);
+    for (let x = -300; x < 300; x += 7) b.box('paint-line', x, 0.011, mid - 0.06, x + 3.2, 0.016, mid + 0.06);
+    for (const z of [STREET.kerb + 0.55, STREET.far - 0.55]) b.box('paint-line', -300, 0.011, z - 0.05, 300, 0.016, z + 0.05);
     b.build(this.near, (k) => this.mats.get(k), { uvScale: (k) => (k === 'paving' ? 0.3 : null) });
 
     // The black-and-white striped kerb from the renders.
@@ -104,10 +134,11 @@ export class Landscape {
     this.near.add(instanced(kerb, this.mats.get('black'), black, false));
 
     // Street lamps: slim poles, warm heads.
-    const pole = new THREE.CylinderGeometry(0.06, 0.09, 6, 8).translate(0, 3, 0);
+    const pole = new THREE.CylinderGeometry(0.045, 0.07, 6, 10).translate(0, 3, 0);
     const arm = new THREE.BoxGeometry(1.2, 0.08, 0.12).translate(0.5, 5.95, 0);
     const lamps: { p: V3; s: number; ry: number }[] = [];
-    for (let x = -120; x <= 120; x += 20) lamps.push({ p: [x, 0, STREET.far + 0.9], s: 1, ry: Math.PI / 2 });
+    // None stands between the opening view and the entrance.
+    for (const x of [-116, -96, -76, -56, -38, 20, 38, 56, 76, 96, 116]) lamps.push({ p: [x, 0, STREET.far + 0.9], s: 1, ry: Math.PI / 2 });
     this.near.add(instanced(pole, this.mats.get('frame'), lamps));
     this.near.add(instanced(arm, this.mats.get('frame'), lamps));
     const head = new THREE.BoxGeometry(0.5, 0.06, 0.25).translate(0, 5.88, -1.05);
@@ -123,33 +154,35 @@ export class Landscape {
 
   private gardens(quality: 'high' | 'lite') {
     rand(9001);
-    // Trees: broadleaf canopies in the neighbouring gardens and along the street.
-    const canopy = canopyGeometry(quality === 'high' ? 7 : 5, 3, quality === 'high' ? 3 : 2);
-    const trunk = new THREE.CylinderGeometry(0.12, 0.2, 1, 7).translate(0, 0.5, 0);
-    const trees: { p: V3; s: V3; ry: number; color: THREE.Color; h: number }[] = [];
+    // Trees in the neighbouring gardens and along the street: full crowns nearby, lighter ones beyond.
+    const high = quality === 'high';
+    const kinds = [3, 11, 29].map((k) => ({ near: treeGeometry(k, high ? 620 : 420), far: treeGeometry(k, 110) }));
+    type Tree = { p: V3; s: V3; ry: number; color: THREE.Color };
+    const trees: Tree[] = [];
+    const plant = (x: number, z: number, s: number) => {
+      const tint = 0.8 + rand() * 0.35;
+      const warm = rand() * 0.16;
+      trees.push({ p: [x, 0, z], s: [s, s * (0.92 + rand() * 0.25), s], ry: rand() * 6.28, color: new THREE.Color((0.86 + warm) * tint, 0.95 * tint, (0.78 - warm) * tint) });
+    };
     let guard = 0;
-    while (trees.length < (quality === 'high' ? 90 : 55) && guard++ < 4000) {
-      const x = (rand() - 0.5) * 220;
-      const z = (rand() - 0.5) * 200 - 10;
-      if (inSite(x, z) || inStreet(z)) continue;
-      const s = 2.6 + rand() * 2.6;
-      const tint = 0.75 + rand() * 0.35;
-      trees.push({ p: [x, 0, z], s: [s, s * (0.9 + rand() * 0.3), s], ry: rand() * 6.28, color: new THREE.Color(0.24 * tint, 0.38 * tint, 0.2 * tint), h: s * 0.9 });
+    while (trees.length < (high ? 210 : 170) && guard++ < 4000) {
+      const x = (rand() - 0.5) * 230;
+      const z = (rand() - 0.5) * 210 - 10;
+      if (inSite(x, z) || inStreet(z) || inHouse(x, z) || inView(x, z)) continue;
+      plant(x, z, 2.7 + rand() * 2.3);
     }
     // A row behind the north boundary, so the building stands against green.
-    for (let x = PLOT.x0 - 2; x <= PLOT.x1 + 4; x += 7) {
-      const s = 3 + rand();
-      trees.push({ p: [x + rand() * 2, 0, PLOT.z0 - 4 - rand() * 2], s: [s, s, s], ry: rand() * 6, color: new THREE.Color(0.2, 0.34, 0.17), h: s * 0.9 });
-    }
+    for (let x = PLOT.x0 - 2; x <= PLOT.x1 + 4; x += 7) plant(x + rand() * 2, PLOT.z0 - 4 - rand() * 2, 3 + rand());
     const canopyMat = this.mats.get('canopy');
-    this.near.add(
-      instanced(
-        canopy,
-        canopyMat,
-        trees.map((t) => ({ p: [t.p[0], t.h + t.s[1] * 0.55, t.p[2]] as V3, s: t.s, ry: t.ry, color: t.color })),
-      ),
-    );
-    this.near.add(instanced(trunk, this.mats.get('bark'), trees.map((t) => ({ p: t.p, s: [t.s[0] * 0.4, t.h + t.s[1] * 0.3, t.s[0] * 0.4] as V3 }))));
+    kinds.forEach((kind, k) => {
+      for (const close of [true, false]) {
+        const some = trees.filter((t, i) => i % kinds.length === k && Math.hypot(t.p[0], t.p[2] - 10) < 52 === close);
+        const { wood, crown } = close ? kind.near : kind.far;
+        const leaves = instanced(crown, canopyMat, some);
+        this.foliage.push(leaves);
+        this.near.add(leaves, instanced(wood, this.mats.get('bark'), some.map(({ p, s, ry }) => ({ p, s, ry }))));
+      }
+    });
 
     // Palms: either side of the entrance, by the pool, and in the planting behind the building.
     const front = STREET_FACE_Z + 2.6;
@@ -163,22 +196,22 @@ export class Landscape {
     const trunks = instanced(palm.trunk, this.mats.get('bark'), palms);
     const crowns = instanced(palm.crown, this.mats.get('palmLeaf'), palms);
     this.near.add(trunks, crowns);
+    this.foliage.push(crowns);
     this.trackSway(crowns);
 
     // Clipped hedges along the street, broken for the entrance and the drive; flowering shrubs among them.
-    const shrub = shrubGeometry(8);
+    const clipped: { p: V3; s: V3; ry: number }[] = [];
     const hedges: { p: V3; s: V3; ry: number }[] = [];
     const flowers: { p: V3; s: V3; ry: number }[] = [];
     const open = (x: number) => (x > GATE.x0 && x < GATE.x1) || (x > DRIVE.x0 - 0.6 && x < DRIVE.x1 + 0.6);
-    for (let x = -60; x <= 60; x += 1.3) {
+    for (let x = -60; x <= 60; x += 0.95) {
       if (open(x)) continue;
-      hedges.push({ p: [x, 0.1, PLOT.z1 - 0.45], s: [0.85, 0.75, 0.6], ry: rand() * 6 });
-      if (rand() > 0.86) flowers.push({ p: [x + 0.3, 0.5, PLOT.z1 - 0.85], s: [0.5, 0.4, 0.45], ry: rand() * 6 });
+      clipped.push({ p: [x, 0.42, PLOT.z1 - 0.5], s: [0.62, 0.5, 0.46], ry: rand() > 0.5 ? Math.PI : 0 });
     }
     // Planting beds in front of the building, left and right of the way in.
     for (let i = 0; i < 44; i++) {
       const left = i % 2 === 0;
-      const x = left ? GATE.x0 - 0.4 - rand() * 5.2 : GATE.x1 + 0.4 + rand() * 9;
+      const x = left ? GATE.x0 - 0.4 - rand() * 4.3 : GATE.x1 + 0.4 + rand() * 9;
       const z = STREET_FACE_Z + 1.2 + rand() * 2.6;
       const s = 0.45 + rand() * 0.75;
       (rand() > 0.84 ? flowers : hedges).push({ p: [x, 0.05, z], s: [s, s * 0.8, s], ry: rand() * 6 });
@@ -196,8 +229,26 @@ export class Landscape {
       const s = 0.6 + rand() * 0.9;
       (rand() > 0.9 ? flowers : hedges).push({ p: [x, 0.05, PLOT.z0 + rand() * (PLOT.z1 - PLOT.z0)], s: [s, s * 0.8, s], ry: rand() * 6 });
     }
-    this.near.add(instanced(shrub, this.mats.get('hedge'), hedges));
-    this.near.add(instanced(shrub, this.mats.get('flower'), flowers));
+    // Each kind of planting is leaves over a dark heart.
+    const core = shrubCore();
+    for (const [g, key, items] of [
+      [shrubGeometry(8, 54, true), 'hedge', clipped],
+      [shrubGeometry(8, 40), 'hedge', hedges],
+      [wholeTile(shrubGeometry(5, 36)), 'flower', flowers],
+    ] as const) {
+      const leaves = instanced(g, this.mats.get(key), [...items]);
+      this.foliage.push(leaves);
+      this.near.add(leaves, instanced(core, this.mats.get('foliageCore'), [...items], false));
+    }
+    // Grass grows ragged where the lawn meets the wall and the walkway.
+    const tufts: { p: V3; s: number; ry: number }[] = [];
+    for (let i = 0; i < (high ? 2600 : 1400); i++) {
+      const x = (rand() - 0.5) * 100;
+      const z = PLOT.z1 + 0.2 + Math.pow(rand(), 1.4) * (STREET.walk - PLOT.z1 - 0.3);
+      if (open(x) || (x > PLOT.x0 && x < DRIVE.x0)) continue;
+      tufts.push({ p: [x, -0.05, z], s: 0.7 + rand() * 0.8, ry: rand() * 6 });
+    }
+    this.near.add(instanced(tuftGeometry(), this.mats.get('blade'), tufts, false));
 
     // Bollards light the forecourt beds; uplights sit under the entrance palms.
     const bollards: { p: V3; s: number }[] = [];
@@ -229,42 +280,42 @@ export class Landscape {
 
   private cars() {
     const b = new Bucket();
-    const car = (x: number, z: number, ry: number, paint: string) => {
-      const m = new THREE.Matrix4().makeRotationY(ry).setPosition(x, 0, z);
-      const profile = new THREE.Shape();
-      profile.moveTo(-2.45, 0.32);
-      profile.lineTo(2.35, 0.32);
-      profile.quadraticCurveTo(2.5, 0.35, 2.48, 0.62);
-      profile.quadraticCurveTo(2.45, 0.8, 2.1, 0.86);
-      profile.lineTo(0.95, 0.95);
-      profile.quadraticCurveTo(0.45, 1.38, -0.2, 1.42);
-      profile.lineTo(-1.2, 1.4);
-      profile.quadraticCurveTo(-1.9, 1.3, -2.3, 0.98);
-      profile.quadraticCurveTo(-2.52, 0.85, -2.45, 0.32);
-      const body = new THREE.ExtrudeGeometry(profile, { depth: 1.84, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.06, bevelSegments: 3, curveSegments: 10 });
-      body.translate(0, 0, -0.92);
-      b.add(paint, body, m);
-      const glass = new THREE.Shape();
-      glass.moveTo(0.85, 0.97);
-      glass.quadraticCurveTo(0.4, 1.33, -0.2, 1.36);
-      glass.lineTo(-1.15, 1.34);
-      glass.quadraticCurveTo(-1.8, 1.25, -2.15, 0.99);
-      const gg = new THREE.ExtrudeGeometry(glass, { depth: 1.9, bevelEnabled: false, curveSegments: 8 });
-      gg.translate(0, 0.01, -0.95);
-      b.add('screen', gg, m);
-      for (const [wx, wz] of [[1.55, 0.86], [1.55, -0.86], [-1.55, 0.86], [-1.55, -0.86]] as const) {
-        const w = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 24).rotateX(Math.PI / 2).translate(wx, 0.36, wz);
-        b.add('tyre', w, m);
-        const hub = new THREE.CylinderGeometry(0.22, 0.22, 0.27, 16).rotateX(Math.PI / 2).translate(wx, 0.36, wz);
-        b.add('steel', hub, m);
-      }
-      b.add('bulb', new THREE.BoxGeometry(0.06, 0.08, 1.5).translate(2.5, 0.72, 0), m);
-      b.add('tail', new THREE.BoxGeometry(0.05, 0.07, 1.6).translate(-2.52, 0.8, 0), m);
-    };
     // One drawn up outside the entrance, one on its way down to the basement.
-    car(GATE.x1 + 3.6, STREET.walk - 1.9, 0.04, 'paintWhite');
-    car((DRIVE.x0 + DRIVE.x1) / 2, 4, Math.PI / 2, 'paint');
+    suv(b, GATE.x1 + 3.8, STREET.walk - 2.1, Math.PI + 0.05, 'paintWhite');
+    suv(b, (DRIVE.x0 + DRIVE.x1) / 2, 6, Math.PI / 2, 'paint');
     b.build(this.near, (k) => this.mats.get(k));
+  }
+
+  /** The houses next door: white walls, clay roofs, lamps lit behind their windows. */
+  private neighbours() {
+    const b = new Bucket();
+    for (const [x, z, w, d, storeys] of HOUSES) {
+      const h = storeys * 3.1;
+      b.box('plaster', x - w / 2, -0.1, z - d / 2, x + w / 2, h, z + d / 2);
+      b.box('slab', x - w / 2 - 0.5, h, z - d / 2 - 0.5, x + w / 2 + 0.5, h + 0.18, z + d / 2 + 0.5);
+      const roof = new THREE.CylinderGeometry(0.28, 1, 1, 4, 1).rotateY(Math.PI / 4).toNonIndexed();
+      roof.computeVertexNormals();
+      roof.scale((w / 2 + 0.55) * Math.SQRT2, d * 0.22, (d / 2 + 0.55) * Math.SQRT2);
+      roof.translate(x, h + 0.18 + d * 0.11, z);
+      b.add('clay', roof);
+      // Windows on the sides that face the street and the building.
+      const inward = x > 0 ? -1 : 1;
+      for (let s = 0; s < storeys; s++) {
+        const y = s * 3.1 + 1.55;
+        for (let i = 0; i < 3; i++) {
+          const wx = x - w / 2 + (w * (i + 0.5)) / 3;
+          b.box('frame', wx - 0.9, y - 0.85, z + d / 2, wx + 0.9, y + 0.85, z + d / 2 + 0.03);
+          b.add('room', roomPanel(1.66, 1.56, 0.8).translate(wx, y, z + d / 2 + 0.04));
+        }
+        for (let i = 0; i < 2; i++) {
+          const wz = z - d / 2 + (d * (i + 0.5)) / 2;
+          const face = x + (inward * w) / 2;
+          b.box('frame', Math.min(face, face + inward * 0.03), y - 0.85, wz - 0.8, Math.max(face, face + inward * 0.03), y + 0.85, wz + 0.8);
+          b.add('room', roomPanel(1.46, 1.56, 0.8).rotateY((inward * Math.PI) / 2).translate(face + inward * 0.04, y, wz));
+        }
+      }
+    }
+    b.build(this.near, (k) => this.mats.get(k), { uvScale: (k) => (k === 'plaster' || k === 'slab' ? 0.3 : null), shadows: (k) => ({ cast: k !== 'room' && k !== 'frame', receive: k !== 'room' }) });
   }
 
   /** Rolling hills with a scatter of the city on them; lights come on at night. */
@@ -320,13 +371,35 @@ export class Landscape {
       boxes.push({ p: [x, y + h / 2 - 3, z], s: [w, h, 4 + rand() * 6], ry: rand() * 3 });
       for (let k = 0; k < 3; k++) lights.push(x + (rand() - 0.5) * w, y + rand() * h, z + (rand() - 0.5) * w);
     }
-    this.windows = new THREE.MeshStandardMaterial({ color: '#A7A197', roughness: 0.95, emissive: '#FFB86B', emissiveIntensity: 0 });
+    this.windows = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.95, emissive: '#FFB86B', emissiveIntensity: 0 });
     this.mats.own(this.windows);
+    const walls = ['#D9D2C6', '#C9BBA6', '#B9B4AC', '#D2B79A', '#E4DFD6'].map((h) => new THREE.Color(h));
+    const roofs = ['#8C5140', '#A2664C', '#75665C', '#6E4236'].map((h) => new THREE.Color(h));
+    this.far.add(instanced(new THREE.BoxGeometry(1, 1, 1), this.windows, boxes.map((x) => ({ ...x, color: walls[Math.floor(rand() * walls.length)]! })), false));
+    const hip = new THREE.CylinderGeometry(0.2, 0.78, 1, 4, 1).rotateY(Math.PI / 4).toNonIndexed();
+    hip.computeVertexNormals();
+    this.far.add(
+      instanced(hip, this.mats.get('clayFar'), boxes.map((x) => ({ p: [x.p[0], x.p[1] + x.s[1] / 2 + 0.8, x.p[2]] as V3, s: [x.s[0], 1.6, x.s[2]] as V3, ry: x.ry, color: roofs[Math.floor(rand() * roofs.length)]! })), false),
+    );
+    // Trees between the houses, too far off to be more than their colour.
+    const blob = new THREE.IcosahedronGeometry(1, 0);
+    blob.setAttribute('normal', blob.attributes.position!.clone());
+    const green: { p: V3; s: V3; color: THREE.Color }[] = [];
+    for (let i = 0; i < count * 10; i++) {
+      const a = rand() * Math.PI * 2;
+      const r = 235 + Math.pow(rand(), 0.8) * 420;
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      const s = 1.4 + rand() * 2.4;
+      const k = 0.7 + rand() * 0.6;
+      green.push({ p: [x, ridge(x, z) + s * 0.4, z], s: [s * 1.25, s * 0.7, s], color: new THREE.Color(0.055 * k, 0.095 * k, 0.04 * k) });
+    }
+    this.far.add(instanced(blob, this.mats.get('green'), green, false));
 
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.Float32BufferAttribute(lights, 3));
     const sprite = T.glowTexture('rgba(255,210,150,1)', 'rgba(255,180,100,0)');
-    const pm = new THREE.PointsMaterial({ size: 3.2, map: sprite, color: new THREE.Color(2.2, 1.6, 1), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
+    const pm = new THREE.PointsMaterial({ size: 4.6, map: sprite, color: new THREE.Color(2.2, 1.6, 1), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
     this.mats.own(pm, sprite);
     this.cityLights = new THREE.Points(pg, pm);
     this.far.add(this.cityLights);
@@ -348,8 +421,8 @@ export class Landscape {
   update(t: number, night: number, reducedMotion: boolean) {
     (this.cityLights.material as THREE.PointsMaterial).opacity = Math.min(1, night * 1.2);
     this.cityLights.visible = night > 0.02;
-    this.windows.emissiveIntensity = night * 0.35;
-    if (reducedMotion) return;
+    this.windows.emissiveIntensity = night * 0.06;
+    if (reducedMotion || !this.sway.length) return;
     const r = new THREE.Matrix4();
     const m = new THREE.Matrix4();
     for (const s of this.sway) {
@@ -361,5 +434,9 @@ export class Landscape {
       }
       s.mesh.instanceMatrix.needsUpdate = true;
     }
+  }
+
+  dispose() {
+    this.mirror.dispose();
   }
 }

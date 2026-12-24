@@ -75,16 +75,24 @@ not something the model settles.
 Procedural three.js: no model file is downloaded. Geometry is merged into one mesh per material per level, so
 a floor can lift away and fade on its own.
 
-- **Light** — a painted sky (a three-stop gradient, a wash of light around the sun, slow clouds; `DOME_FRAGMENT`
-  in `engine/atmosphere.ts`), a sun with PCF shadows, ACES tone mapping, environment reflections from a physical
-  sky, ambient occlusion and bloom. The hills fade into a haze the colour of the sky's foot, and the city's lights
-  come on with the lamps. Day, sunset and night cross-fade over about two seconds; each hour's colours are one
-  entry in `PRESETS`.
-- **Camera** — an opening fly-in, a damped orbit that carries on after a drag and settles, eased flights between
-  places and floors. `prefers-reduced-motion` makes every move immediate.
+- **Light** — photographed skies by day and at sunset, a painted one at night (`engine/atmosphere.ts`), a sun with
+  PCF shadows, ACES tone mapping, environment reflections from the same sky, and bloom. Day, sunset and night
+  cross-fade over about two seconds; each hour's colours are one entry in `PRESETS`. The tours keep their own,
+  steadier light in `INDOORS`.
+- **The still outdoors** — while the camera moves the scene draws live. Once it rests, `engine/accumulate.ts`
+  averages 72 drawings, each with the sun, the sky's light and the pixel grid shifted a little, which gives soft
+  shadows, contact shade and clean edges. Any touch returns to the live picture.
+- **Windows** — `engine/rooms.ts` draws a furnished, lit room behind each pane in the shader, with true depth as
+  the view moves and no geometry.
+- **The road** — `engine/reflection.ts` mirrors the building in the wet asphalt.
+- **Planting** — trees, palms, shrubs and hedges are cards of photographed leaves (`engine/geometry.ts`). Trees and
+  houses are kept out of the opening view (`inView` in `engine/landscape.ts`).
+- **Camera** — an opening fly-in to the street view of the brochure render, a damped orbit that carries on after a
+  drag and settles, eased flights between places and floors. It does not drift on its own, so the still can
+  develop. `prefers-reduced-motion` makes every move immediate.
 - **Quality** — `high` or `lite`, chosen from the device (`detect()` in `DigitalTwin.tsx`); integrated GPUs start
   on `lite`. While frames stay slow the engine steps down: ambient occlusion, then resolution, then shadow
-  detail, then bloom. Pixel ratio never exceeds 1.75. `?quality=lite` or `?quality=high` forces one.
+  detail, then bloom. Low resolution shows only in motion; the still is drawn at the screen's own. Pixel ratio never exceeds 1.75. `?quality=lite` or `?quality=high` forces one.
 - **Loading** — the engine is a dynamic import. Until it is ready the stage shows `public/media/twin/poster.jpg`,
   a still of this model, under the progress mark; the stage has a fixed height, so nothing shifts.
 - **Leaving** — geometry, materials, textures and the renderer are disposed when the page unmounts.
@@ -93,6 +101,20 @@ Two sets of pictures are stills of this model and go stale when the building or 
 `public/media/twin/poster.jpg` (the opening view, 1600 × 900) and `public/media/twin/places/*.jpg` (one per
 destination in the dock, 480 × 320). To refresh them, open `/3d-design?quality=high`, hide the interface, visit
 each place and save the frame.
+
+### Photographs
+
+`public/media/twin/textures/*.webp`, about 1.6 MB, all from CC0 (public domain) sources, resized and regraded:
+
+| Files | Source |
+| --- | --- |
+| `sky-sunset`, `sky-day` | Poly Haven: `kloppenheim_06_puresky`, `kloofendal_48d_partly_cloudy_puresky` |
+| `asphalt`, `paving`, `plaster-normal` | Poly Haven: `asphalt_pit_lane`, `concrete_pavement`, `painted_plaster_wall` |
+| `foliage`, `bloom`, `leaf`, `grass`, `bark` | ambientCG: `LeafSet024`, `LeafSet022`, `LeafSet004`, `Grass004`, `Bark012` |
+| `frond` | Drawn for this page |
+
+The facade's finishes and the shape of its frames follow `public/media/twin/exterior.png`. The neighbouring houses,
+the hills and the car are illustrative, not a survey of Kimihurura.
 
 `public/models/almasi/*.glb` and `blender/` belong to an earlier version of this page and are not loaded.
 A residence can still be given its own GLB interior: set `model` on its scene in `lib/digital-twin.ts`.
