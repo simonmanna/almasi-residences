@@ -154,8 +154,11 @@ export class Landscape {
     // Palms: either side of the entrance, by the pool, and in the planting behind the building.
     const front = STREET_FACE_Z + 2.6;
     const palms: { p: V3; s: number; ry: number }[] = [];
-    for (const x of [GATE.x0 - 4.4, GATE.x0 - 1, GATE.x1 + 1.2, GATE.x1 + 6]) palms.push({ p: [x, 0, front], s: 4.4 + rand() * 1.4, ry: rand() * 6 });
-    for (let x = PLOT.x0 + 2.5; x < DRIVE.x0 - 2; x += 6.5) palms.push({ p: [x + rand() * 1.5, 0, PLOT.z0 + 1.6], s: 6.5 + rand() * 3.5, ry: rand() * 6 });
+    // A crown reaches 0.54 of the palm's height: none may grow into a home, so each leans away and fits its gap.
+    const fits = (gap: number, tall: number) => Math.min(tall, gap / 0.54);
+    const back = PLOT.z0 + 0.4;
+    for (const x of [GATE.x0 - 4.4, GATE.x0 - 1, GATE.x1 + 1.2, GATE.x1 + 6]) palms.push({ p: [x, 0, front], s: fits(front - STREET_FACE_Z, 4.4 + rand() * 1.4), ry: 3.6 + rand() * 2 });
+    for (let x = PLOT.x0 + 2.5; x < DRIVE.x0 - 2; x += 6.5) palms.push({ p: [x + rand() * 1.5, 0, back], s: fits(FOOTPRINT[1] - back, 6.5 + rand() * 3.5), ry: 0.5 + rand() * 2 });
     const palm = palmGeometry(5);
     const trunks = instanced(palm.trunk, this.mats.get('bark'), palms);
     const crowns = instanced(palm.crown, this.mats.get('palmLeaf'), palms);

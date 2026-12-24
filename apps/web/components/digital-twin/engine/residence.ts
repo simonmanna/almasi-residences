@@ -1,22 +1,18 @@
 import * as THREE from 'three';
 import type { FacadeRun, TourScene } from '../../../lib/digital-twin';
+import { roomRects } from '../../../lib/tour-nav';
 import { Bucket } from './geometry';
 import type { Materials } from './materials';
-import { furnishOneBedroom, furnishTwoBedroom } from './apartments';
-import { furnishPenthouse, type Furnish } from './penthouse';
+import { furnishPenthouse } from './penthouse';
+import { furnishPlan } from './plan-interior';
 
 const UV: Record<string, number> = {
   wall: 0.3, walnut: 0.6, oak: 0.6, marble: 0.55, marbleDark: 0.5, marbleFloor: 0.32, stone: 0.4, paving: 0.35,
-  teak: 0.55, ceiling: 0.3, floorWood: 0.3, plaster: 0.25,
+  teak: 0.55, ceiling: 0.3, floorWood: 1, plaster: 0.25, veneer: 0.55,
+  // Woven cloth, at its real scale.
+  boucle: 2.4, linen: 2.4, duvet: 2.4, sage: 2.4, terracotta: 2.4, olive: 2.4, taupe: 2.4, ink: 2.4, rug: 1.5, rugDark: 1.5,
 };
-const NO_SHADOW = new Set(['clearGlass', 'balustrade', 'bulb', 'led', 'downlight', 'curtain', 'lampShade', 'fire', 'ceiling', 'globe', 'water', 'smoked']);
-
-/** Furnishing per scene id; a scene with a GLB `model` needs none. */
-const FURNISH: Record<string, Furnish> = {
-  penthouse: furnishPenthouse,
-  'one-bedroom': furnishOneBedroom,
-  'two-bedroom': furnishTwoBedroom,
-};
+const NO_SHADOW = new Set(['clearGlass', 'balustrade', 'bulb', 'led', 'downlight', 'curtain', 'lampShade', 'fire', 'ceiling', 'globe', 'water', 'smoked', 'frosted']);
 
 export interface InteriorLight {
   p: [number, number, number];
@@ -61,7 +57,8 @@ export class ResidenceInterior {
     this.ceilings(c);
     this.terraces(b);
     const lights: InteriorLight[] = [];
-    FURNISH[this.scene.id]?.({ b, c, root: this.root, mats: this.mats, scene: this.scene, lights, quality });
+    const furnish = this.scene.items ? furnishPlan : furnishPenthouse;
+    furnish({ b, c, root: this.root, mats: this.mats, scene: this.scene, lights, quality });
     b.build(this.root, this.material, {
       uvScale: (k) => UV[k] ?? null,
       shadows: (k) => ({ cast: !NO_SHADOW.has(k), receive: !NO_SHADOW.has(k) }),
@@ -71,7 +68,7 @@ export class ResidenceInterior {
     // A fixed pool of lamps (a changing light count would recompile every shader). On lite quality
     // the pool is smaller and follows the visitor, taking the lamps of the nearest rooms.
     this.defs = lights;
-    const n = quality === 'high' ? lights.length : Math.min(7, lights.length);
+    const n = Math.min(quality === 'high' ? 14 : 7, lights.length);
     for (let i = 0; i < n; i++) {
       const p = new THREE.PointLight('#FFC98F', 0, 1, 2);
       this.root.add(p);
@@ -128,15 +125,18 @@ export class ResidenceInterior {
 
   private floors(b: Bucket) {
     const s = this.scene;
-    const [x0, z0, x1, z1] = s.enclosed;
-    // Halls and thresholds in stone; each room lays its own floor a few millimetres proud.
-    b.box('marbleFloor', x0, -0.02, z0, x1, 0, z1);
+    // Halls and thresholds: stone in the show home, the home's own timber elsewhere. Each room lays its floor a few millimetres proud.
+    for (const [x0, z0, x1, z1] of s.shell ?? [s.enclosed]) b.box(s.shell ? 'floorWood' : 'marbleFloor', x0, -0.02, z0, x1, 0, z1);
     for (const r of s.rooms) {
       if (r.outdoor) continue;
-      const [a, c, d, e] = r.rect;
-      b.box(r.floor ?? 'floorWood', a, 0, c, d, 0.006, e);
+      if (s.shell && !r.floor) continue;
+      for (const [a, c, d, e] of roomRects(r)) b.box(r.floor ?? 'floorWood', a, 0, c, d, 0.006, e);
     }
     // The structural slab under everything, and a fascia around the terraces.
+    if (s.shell) {
+      for (const [x0, z0, x1, z1] of [...s.shell, ...s.rooms.filter((r) => r.outdoor).flatMap(roomRects)]) b.box('slab', x0 - 0.1, -0.42, z0 - 0.1, x1 + 0.1, -0.021, z1 + 0.1);
+      return;
+    }
     const [bx0, bz0, bx1, bz1] = s.bounds;
     b.box('slab', bx0 - 0.15, -0.42, bz0, bx1, -0.02, bz1 + 0.15);
   }
@@ -158,6 +158,14 @@ export class ResidenceInterior {
       const u1 = u0 + len;
       if (run.kind === 'wall') {
         box('wall', u0, 0, u1, H, -0.12, 0.12);
+        continue;
+      }
+      if (run.kind === 'high') {
+        // A bathroom window: wall to shoulder height, frosted light above.
+        box('wall', u0, 0, u1, 1.2, -0.1, 0.1);
+        box('wall', u0, 2.45, u1, H, -0.1, 0.1);
+        box('frosted', u0, 1.2, u1, 2.45, -0.01, 0.01);
+        for (const [a, y0, c, y1] of [[u0, 1.2, u1, 1.24], [u0, 2.41, u1, 2.45], [u0, 1.2, u0 + 0.04, 2.45], [u1 - 0.04, 1.2, u1, 2.45]] as const) box('frame', a, y0, c, y1, -0.05, 0.05);
         continue;
       }
       // Slim bronze frames: head, sill, mullions no more than 2.4 m apart.
@@ -220,12 +228,22 @@ export class ResidenceInterior {
     const s = this.scene;
     const H = s.ceiling;
     const [x0, z0, x1, z1] = s.enclosed;
-    c.box('ceiling', x0 - 0.12, H, z0 - 0.12, x1 + 0.12, H + 0.1, z1 + 0.12);
-    c.box('plaster', x0 - 0.2, H + 0.1, z0 - 0.2, x1 + 0.2, H + 0.45, z1 + 0.2);
+    if (s.shell) {
+      for (const [a, b, d, e] of s.shell) c.box('ceiling', a, H, b, d, H + 0.12, e);
+    } else {
+      c.box('ceiling', x0 - 0.12, H, z0 - 0.12, x1 + 0.12, H + 0.1, z1 + 0.12);
+      c.box('plaster', x0 - 0.2, H + 0.1, z0 - 0.2, x1 + 0.2, H + 0.45, z1 + 0.2);
+    }
     for (const r of s.rooms) {
       if (r.outdoor) continue;
-      const [a, b, d, e] = r.rect;
-      const w = 0.32;
+      for (const rect of roomRects(r)) this.cove(c, rect, H);
+    }
+  }
+
+  private cove(c: Bucket, [a, b, d, e]: readonly [number, number, number, number], H: number) {
+    // A small room gets a slimmer band.
+    const w = Math.min(0.32, Math.min(d - a, e - b) * 0.16);
+    {
       // The dropped band sits on the walls; the LED line washes the ceiling above it.
       for (const [p, q, rr, t] of [
         [a, b, d, b + w],
@@ -261,8 +279,14 @@ export class ResidenceInterior {
     const s = this.scene;
     for (const r of s.rooms) {
       if (!r.outdoor) continue;
-      const [a, c, d, e] = r.rect;
-      b.box(r.floor ?? 'paving', a, -0.02, c, d, 0.004, e);
+      for (const [a, c, d, e] of roomRects(r)) b.box(r.floor ?? 'paving', a, -0.02, c, d, 0.004, e);
+    }
+    if (s.rails) {
+      for (const [x0, z0, x1, z1] of s.rails) {
+        const alongX = x1 - x0 > z1 - z0;
+        this.balustrade(b, alongX, alongX ? (z0 + z1) / 2 : (x0 + x1) / 2, alongX ? x0 : z0, alongX ? x1 : z1);
+      }
+      return;
     }
     // Glass balustrades on every terrace edge that is not the building face.
     const [bx0, bz0, bx1, bz1] = s.bounds;

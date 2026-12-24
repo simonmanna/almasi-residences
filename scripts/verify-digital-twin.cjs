@@ -83,13 +83,22 @@ fs.mkdirSync(OUT, { recursive: true });
       console.log(`PASS floor opened, residence ${label} selected`);
 
       await card.getByRole('button', { name: 'Floor plan', exact: true }).click();
-      await page.getByRole('heading', { name: 'Choose a room.' }).waitFor();
+      await page.getByRole('dialog').getByRole('heading', { name: `Residence ${label}` }).waitFor();
       await page.keyboard.press('Escape');
-      await card.getByRole('button', { name: 'Enter 3D tour', exact: false }).click();
+      await card.getByRole('button', { name: `Tour Residence ${label}`, exact: false }).click();
       await page.getByRole('complementary', { name: 'Residence and rooms' }).waitFor({ timeout: 20000 });
       await page.waitForTimeout(6000);
       await page.screenshot({ path: `${OUT}/interior.png` });
-      await page.getByRole('complementary', { name: 'Residence and rooms' }).getByRole('button', { name: 'Kitchen', exact: true }).click();
+      await page.getByRole('complementary', { name: 'Residence and rooms' }).getByRole('button', { name: /^Kitchen/ }).click();
+      // Once the camera rests, the picture is redrawn at a higher resolution than the live one.
+      await page.waitForFunction(() => {
+        const c = document.querySelector('canvas');
+        return c.width / c.clientWidth >= 1.49;
+      }, null, { timeout: 30000 });
+      await dock.getByRole('button', { name: 'Guided tour', exact: true }).click();
+      await dock.getByRole('button', { name: /^Stop tour, 2 of/ }).waitFor({ timeout: 20000 });
+      await dock.getByRole('button', { name: /^Stop tour/ }).click();
+      await dock.getByRole('button', { name: 'Guided tour', exact: true }).waitFor();
       await dock.getByRole('button', { name: 'Walk', exact: true }).click();
       await page.locator('canvas').focus();
       await page.keyboard.down('w');
@@ -99,7 +108,7 @@ fs.mkdirSync(OUT, { recursive: true });
       await page.waitForTimeout(2500);
       await dock.getByRole('button', { name: 'Exit', exact: true }).click();
       await floors.waitFor();
-      console.log('PASS tour entered: rooms, walk, dollhouse, exit');
+      console.log('PASS tour entered: rooms, sharp still, guided tour, walk, dollhouse, exit');
     } else {
       console.log('SKIP floors and residences: no inventory (is the API running?)');
     }

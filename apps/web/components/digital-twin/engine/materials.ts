@@ -21,11 +21,14 @@ export class Materials {
   private glowing: { m: THREE.Material; glow: Glow; base: number; color?: THREE.Color }[] = [];
   private textures: THREE.Texture[] = [];
   readonly waterNormal: THREE.Texture;
-  private wood: Record<'oak' | 'walnut', THREE.Texture>;
+  private anisotropy: number;
+  private finish: T.Timber = 'oak';
+  private timbers = new Map<string, THREE.Texture>();
 
   constructor(maxAnisotropy: number) {
+    this.anisotropy = Math.min(8, maxAnisotropy);
     const tex = <X extends THREE.Texture>(t: X, repeat?: [number, number]) => {
-      t.anisotropy = Math.min(8, maxAnisotropy);
+      t.anisotropy = this.anisotropy;
       if (repeat) t.repeat.set(...repeat);
       this.textures.push(t);
       return t;
@@ -42,7 +45,6 @@ export class Materials {
     const foliage = tex(T.foliageTexture());
     const foliageNormal = tex(T.normalFromNoise(24, 5));
     this.waterNormal = tex(T.normalFromNoise(6, 6));
-    this.wood = { oak, walnut };
     const cards = [0, 1, 2, 3].map((i) => tex(T.interiorCardTexture(i)));
     const sign = tex(T.signTexture('ALMASI RESIDENCE'));
     const scallop = tex(T.scallopTexture());
@@ -53,6 +55,9 @@ export class Materials {
     const terracotta = tex(T.fabricTexture([176, 104, 72]));
     const olive = tex(T.fabricTexture([104, 110, 66]));
     const taupe = tex(T.fabricTexture([186, 170, 150]));
+    const ink = tex(T.fabricTexture([62, 72, 88]));
+    const weave = tex(T.normalFromNoise(48, 5));
+    const cloth = { normalMap: weave, normalScale: new THREE.Vector2(0.45, 0.45) };
 
     const std = (p: THREE.MeshStandardMaterialParameters) => () => new THREE.MeshStandardMaterial(p);
     const phys = (p: THREE.MeshPhysicalMaterialParameters) => () => new THREE.MeshPhysicalMaterial(p);
@@ -145,11 +150,14 @@ export class Materials {
       marbleDark: { make: phys({ color: '#FFFFFF', map: marbleDark, roughness: 0.18, clearcoat: 0.5 }) },
       wall: { make: std({ color: '#EDE7DE', roughness: 0.92 }) },
       ceiling: { make: std({ color: '#F4F1EC', roughness: 0.95 }) },
-      boucle: { make: std({ color: '#FFFFFF', map: boucle, roughness: 0.98 }) },
-      linen: { make: std({ color: '#FFFFFF', map: linen, roughness: 0.96 }) },
+      boucle: { make: std({ color: '#FFFFFF', map: boucle, roughness: 0.98, ...cloth, normalScale: new THREE.Vector2(0.9, 0.9) }) },
+      linen: { make: std({ color: '#FFFFFF', map: linen, roughness: 0.96, ...cloth }) },
       duvet: { make: std({ color: '#F7F3EC', map: boucle, roughness: 1 }) },
-      sage: { make: std({ color: '#FFFFFF', map: sage, roughness: 0.96 }) },
-      terracotta: { make: std({ color: '#FFFFFF', map: terracotta, roughness: 0.96 }) },
+      sage: { make: std({ color: '#FFFFFF', map: sage, roughness: 0.96, ...cloth }) },
+      terracotta: { make: std({ color: '#FFFFFF', map: terracotta, roughness: 0.96, ...cloth }) },
+      ink: { make: std({ color: '#FFFFFF', map: ink, roughness: 0.94, ...cloth }) },
+      veneer: { make: std({ color: '#FFFFFF', map: this.timber('veneer:walnut'), roughness: 0.5 }) },
+      frosted: { make: phys({ color: '#E6EEEE', roughness: 0.75, transparent: true, opacity: 0.86, depthWrite: false, side: THREE.DoubleSide }) },
       leather: { make: std({ color: '#8A5433', roughness: 0.55 }) },
       black: { make: std({ color: '#141414', roughness: 0.25, metalness: 0.2 }) },
       ceramic: { make: phys({ color: '#F7F5F1', roughness: 0.12, clearcoat: 1 }) },
@@ -163,8 +171,8 @@ export class Materials {
       fire: { make: light(3.2, 1.3, 0.4), glow: 'lamp', base: 1 },
       screen: { make: std({ color: '#0B0C0D', roughness: 0.08, metalness: 0.3 }) },
       mirror: { make: std({ color: '#E8ECEE', roughness: 0.04, metalness: 1, envMapIntensity: 3.2 }) },
-      rug: { make: std({ color: '#D8CDBB', map: linen, roughness: 1 }) },
-      rugDark: { make: std({ color: '#8C7A66', map: linen, roughness: 1 }) },
+      rug: { make: std({ color: '#D8CDBB', map: linen, roughness: 1, ...cloth, normalScale: new THREE.Vector2(1, 1) }) },
+      rugDark: { make: std({ color: '#8C7A66', map: linen, roughness: 1, ...cloth, normalScale: new THREE.Vector2(1, 1) }) },
       // Penthouse finishes, after the ph-* renders: warm polished marble, olive velvet, smoked glass.
       marbleFloor: {
         make: phys({ color: '#F1E6D6', map: marble, roughness: 0.18, clearcoat: 0.9, clearcoatRoughness: 0.12, envMapIntensity: 1.25 }),
@@ -261,27 +269,32 @@ export class Materials {
     }
   }
 
-  setFinish(finish: 'oak' | 'walnut') {
-    const floor = this.cache.get('floorWood') as THREE.MeshStandardMaterial | undefined;
-    if (floor) {
-      floor.map = this.wood[finish];
-      floor.needsUpdate = true;
+  /** A timber texture, painted the first time a home asks for it. */
+  private timber(key: string) {
+    let t = this.timbers.get(key);
+    if (!t) {
+      t = key === 'veneer:walnut' || key === 'veneer:oak' ? T.veneerTexture(key === 'veneer:oak' ? 'oak' : 'walnut') : T.floorTexture(key as T.Timber);
+      if (!key.startsWith('veneer')) t.repeat.set(1 / T.FLOOR_TILE, 1 / T.FLOOR_TILE);
+      t.anisotropy = this.anisotropy;
+      this.timbers.set(key, t);
+      this.textures.push(t);
     }
+    return t;
+  }
+
+  /** The timber underfoot, with joinery in the tone that sets it off. */
+  setFinish(finish: T.Timber) {
+    this.finish = finish;
+    const floor = this.cache.get('floorWood') as THREE.MeshStandardMaterial | undefined;
+    if (floor) floor.map = this.timber(finish);
+    (this.get('veneer') as THREE.MeshStandardMaterial).map = this.timber(finish === 'oak' || finish === 'chevron' ? 'veneer:walnut' : 'veneer:oak');
   }
 
   /** The residence floor, whose timber the visitor can switch. */
   floorWood() {
     let m = this.cache.get('floorWood');
     if (!m) {
-      const t = this.wood.oak.clone();
-      t.repeat.set(0.45, 0.45);
-      t.needsUpdate = true;
-      const w = this.wood.walnut.clone();
-      w.repeat.set(0.45, 0.45);
-      w.needsUpdate = true;
-      this.textures.push(t, w);
-      this.wood = { oak: t, walnut: w };
-      m = new THREE.MeshStandardMaterial({ color: '#FFFFFF', map: t, roughness: 0.42, envMapIntensity: 0.9 });
+      m = new THREE.MeshStandardMaterial({ color: '#FFFFFF', map: this.timber(this.finish), roughness: 0.42, envMapIntensity: 0.9 });
       this.cache.set('floorWood', m);
     }
     return m;

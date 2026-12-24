@@ -4,7 +4,10 @@
  * described here — nothing about a residence's sale state lives in this file.
  */
 
-import { FOOTPRINT, unitVolumes } from './building-model';
+import { residenceScene, type PlannedResidence } from './residence-plans';
+import { findPath, inRect, roomRects } from './tour-nav';
+
+export { canWalk, colliders } from './tour-nav';
 
 export type Place = 'exterior' | 'arrival' | 'reception' | 'pool' | 'garden' | 'residence';
 export type Environment = 'day' | 'sunset' | 'night';
@@ -74,9 +77,9 @@ export const CINEMATIC: readonly (Shot & { caption: string; seconds: number })[]
 //
 // A scene describes one furnished interior in its own frame: metres, x east,
 // z south toward the terrace, y up from the finished floor. The engine renders
-// and navigates whatever a scene describes. To give a residence its own
-// interior, add a scene (optionally with a GLB `model`) and map its typology
-// to it in SCENE_BY_TYPOLOGY.
+// and navigates whatever a scene describes. The residences' own homes are
+// traced from the architect's plans in residence-plans.ts; the show home below
+// is the one scene drawn by hand.
 
 /** [x0, z0, x1, z1] in the scene's plan. */
 export type Rect = readonly [number, number, number, number];
@@ -88,6 +91,8 @@ export interface TourRoom {
   name: string;
   detail: string;
   rect: Rect;
+  /** The rest of the room, when it is not a plain rectangle. */
+  also?: readonly Rect[];
   /** Eye position and look-at target of the room's hero view. */
   position: Point;
   target: Point;
@@ -101,7 +106,48 @@ export interface TourRoom {
 export interface FacadeRun {
   from: PlanPoint;
   to: PlanPoint;
-  kind: 'glass' | 'wall' | 'door';
+  kind: 'glass' | 'wall' | 'door' | 'high';
+}
+
+/** Floor finishes: the visitor can switch them, and each home opens on its own. */
+export type FinishId = 'oak' | 'walnut' | 'ash' | 'smoke' | 'chevron';
+
+/** The fabrics of one home, by material key. */
+export interface Palette {
+  sofa: string;
+  accent: string;
+  soft: string;
+  bed: string;
+  chair: string;
+  rug: string;
+}
+
+export type ItemKind =
+  | 'bed' | 'sofa' | 'armchair' | 'coffee' | 'dining' | 'tv' | 'counter' | 'fridge' | 'island' | 'wardrobe' | 'closet' | 'dresser'
+  | 'shelves' | 'bar' | 'shower' | 'vanity' | 'wc' | 'washer' | 'frontdoor' | 'plant' | 'olive' | 'lamp' | 'bistro' | 'planter' | 'art';
+
+/** A piece of furniture as a plan draws it: centred on (x, z), `w` wide and `d` deep, turned `ry` from facing south. */
+export interface PlanItem {
+  kind: ItemKind;
+  x: number;
+  z: number;
+  ry: number;
+  w: number;
+  d: number;
+  /** What a walker bumps into. */
+  solid?: readonly Rect[];
+  /** Taller than eye level, so it closes off a view. */
+  tall?: boolean;
+  /** The end of a sofa that runs forward: 1 is its own +x. */
+  chaise?: 1 | -1;
+  /** Chairs or stools. */
+  n?: number;
+  h?: number;
+  /** Where along a worktop, from its middle. */
+  sink?: number;
+  hob?: number;
+  /** A worktop with no wall units over it. */
+  low?: boolean;
 }
 
 export interface TourScene {
@@ -114,18 +160,21 @@ export interface TourScene {
   /** The building level the interior sits on, and where its frame origin lands in the world plan. */
   level: number;
   offset: PlanPoint;
-  /** Turn about the vertical, radians: where the scene's terrace side (+z) faces. 0 is the street. */
-  yaw?: number;
-  /**
-   * `fixed`: the scene sits where `level`/`offset` say. `slot`: it is a typical
-   * layout, moved onto each residence's own floor and position in the building.
-   */
-  placement: 'fixed' | 'slot';
+  /** `show`: the show home, open to the sky. `plan`: a residence's own home, inside the building with its neighbours' floors overhead. */
+  placement: 'show' | 'plan';
   ceiling: number;
   /** Everything walkable, terraces included. */
   bounds: Rect;
   /** The enclosed, glazed interior. */
   enclosed: Rect;
+  /** The enclosed floor as rectangles, when it is not simply `enclosed`. */
+  shell?: readonly Rect[];
+  /** Balcony balustrades, when they are not simply the edges of `bounds`. */
+  rails?: readonly Rect[];
+  /** What furnishes the home; the show home is furnished by hand instead. */
+  items?: readonly PlanItem[];
+  palette?: Palette;
+  finish?: FinishId;
   rooms: readonly TourRoom[];
   facade: readonly FacadeRun[];
   partitions: readonly Rect[];
@@ -142,12 +191,12 @@ const HALL: PlanPoint = [0, -0.4];
 
 export const PENTHOUSE: TourScene = {
   id: 'penthouse',
-  name: 'The Penthouse',
+  name: 'The show home',
   summary: 'Three bedroom suites, a marble great room and a wraparound pool terrace.',
   level: 4,
   // The pool terrace meets the street edge of the building, the sunset terrace its west edge.
   offset: [0, 6.75],
-  placement: 'fixed',
+  placement: 'show',
   ceiling: 3.1,
   bounds: [-14, -9, 12, 10],
   enclosed: [-10, -9, 12, 6],
@@ -354,378 +403,22 @@ export const PENTHOUSE: TourScene = {
   ],
 };
 
-/**
- * The typical one-bedroom home, traced from the furnished plan
- * (public/media/almasi/plan-1br.jpg): an open kitchen, dining and living room
- * on the balcony, the bedroom beside it with a wall of wardrobes, and a
- * shower room off the entrance hall.
- */
-export const ONE_BEDROOM: TourScene = {
-  id: 'one-bedroom',
-  name: 'One-bedroom residence',
-  summary: 'Open-plan kitchen, dining and living, a bedroom suite and a full-width balcony.',
-  level: 1,
-  offset: [0, 0],
-  placement: 'slot',
-  ceiling: 2.9,
-  bounds: [-4.6, -4.2, 4.6, 4.6],
-  enclosed: [-4.6, -4.2, 4.6, 3.0],
-  startRoom: 'living',
-  entry: { position: [-2.8, 1.7, 4.2], target: [-2.8, 1.4, 0.5], room: 'balcony' },
-  rooms: [
-    {
-      id: 'living',
-      name: 'Living room',
-      detail: 'A sofa facing the media wall, glass to the balcony.',
-      rect: [-4.6, -0.9, 0.22, 3.0],
-      position: [-0.3, 1.6, -0.7],
-      target: [-4.2, 1.0, 2.6],
-    },
-    {
-      id: 'kitchen',
-      name: 'Kitchen and dining',
-      detail: 'A marble island with stools, and a round table at the window.',
-      rect: [-4.6, -4.2, 0.3, -0.9],
-      position: [-0.1, 1.6, -1.1],
-      target: [-2.8, 1.0, -3.8],
-    },
-    {
-      id: 'bedroom',
-      name: 'Bedroom',
-      detail: 'A queen bed, a wall of wardrobes and its own window.',
-      rect: [0.38, -1.22, 4.6, 3.0],
-      position: [1.0, 1.6, -0.7],
-      target: [4.0, 0.8, 1.8],
-      route: [[-0.1, -1.9], [0.9, -1.9], [0.9, -0.8]],
-    },
-    {
-      id: 'bathroom',
-      floor: 'marble',
-      name: 'Shower room',
-      detail: 'Marble, a glass walk-in shower and a floating vanity.',
-      rect: [2.03, -4.2, 4.6, -1.38],
-      position: [2.5, 1.6, -2.6],
-      target: [4.3, 1.0, -3.6],
-      route: [[-0.1, -1.9], [1.2, -2.6]],
-    },
-    {
-      id: 'balcony',
-      floor: 'paving',
-      name: 'Balcony',
-      detail: 'Planters and a table for two.',
-      rect: [-4.6, 3.0, 4.6, 4.6],
-      position: [-0.6, 1.6, 3.8],
-      target: [3.6, 0.8, 4.0],
-      route: [[-2.8, 2.4], [-2.8, 3.8]],
-      outdoor: true,
-    },
-  ],
-  facade: [
-    // South, onto the balcony: the living room's glass and slider, then the bedroom window.
-    { from: [-4.6, 3.0], to: [-3.6, 3.0], kind: 'glass' },
-    { from: [-3.6, 3.0], to: [-2.0, 3.0], kind: 'door' },
-    { from: [-2.0, 3.0], to: [0.0, 3.0], kind: 'glass' },
-    { from: [0.0, 3.0], to: [1.0, 3.0], kind: 'wall' },
-    { from: [1.0, 3.0], to: [3.8, 3.0], kind: 'glass' },
-    { from: [3.8, 3.0], to: [4.6, 3.0], kind: 'wall' },
-    // West: a window by the dining table.
-    { from: [-4.6, -4.2], to: [-4.6, -3.6], kind: 'wall' },
-    { from: [-4.6, -3.6], to: [-4.6, -1.2], kind: 'glass' },
-    { from: [-4.6, -1.2], to: [-4.6, 3.0], kind: 'wall' },
-    // North (the gallery, with the front door) and east.
-    { from: [-4.6, -4.2], to: [4.6, -4.2], kind: 'wall' },
-    { from: [4.6, -4.2], to: [4.6, 3.0], kind: 'wall' },
-  ],
-  partitions: [
-    [0.22, -1.3, 0.38, 3.0],
-    [0.38, -1.38, 0.5, -1.22],
-    [1.3, -1.38, 4.6, -1.22],
-    [1.87, -4.2, 2.03, -3.0],
-    [1.87, -2.2, 2.03, -1.38],
-  ],
-  doors: [
-    [0.5, -1.38, 1.3, -1.22],
-    [1.87, -3.0, 2.03, -2.2],
-  ],
-  furniture: [
-    [-2.05, 0.1, -1.05, 2.5], // sofa
-    [-3.25, 0.75, -2.45, 1.85], // coffee table
-    [-4.6, 0.2, -4.18, 2.4], // media console
-    [-3.2, -4.2, 0.3, -3.58], // kitchen run
-    [-2.2, -2.95, -0.4, -2.05], // island
-    [-2.1, -1.9, -0.5, -1.4], // stools
-    [-4.4, -3.15, -2.7, -1.45], // dining
-    [1.95, -0.1, 4.6, 2.1], // bed
-    [4.0, -0.65, 4.6, 2.65], // nightstands
-    [1.5, -1.22, 4.5, -0.6], // wardrobes
-    [0.5, 2.0, 1.3, 2.8], // armchair
-    [3.4, -4.2, 4.6, -3.0], // shower
-    [2.05, -4.2, 3.3, -3.7], // vanity
-    [4.05, -2.5, 4.6, -1.9], // WC
-    [2.0, 3.3, 3.6, 4.5], // balcony table
-    [-4.6, 4.2, -3.2, 4.6], // planters
-    [-1.0, 4.2, 1.2, 4.6],
-  ],
-};
+export type SceneResidence = PlannedResidence;
 
-/**
- * The typical two-bedroom home, traced from the furnished plan
- * (public/media/almasi/plan-2br.jpg): a primary suite with a walk-in wardrobe
- * and an ensuite on one side, a second bedroom and bathroom on the other, and
- * between them the kitchen, dining and living room on a full-width terrace.
- */
-export const TWO_BEDROOM: TourScene = {
-  id: 'two-bedroom',
-  name: 'Two-bedroom residence',
-  summary: 'A primary suite with walk-in wardrobe, a second bedroom, open-plan living and a full-width terrace.',
-  level: 1,
-  offset: [0, 0],
-  placement: 'slot',
-  ceiling: 2.9,
-  bounds: [-6.5, -5.0, 6.5, 5.0],
-  enclosed: [-6.5, -5.0, 6.5, 3.2],
-  startRoom: 'living',
-  entry: { position: [-0.4, 1.7, 4.5], target: [-0.4, 1.4, 0.5], room: 'terrace' },
-  rooms: [
-    {
-      id: 'living',
-      name: 'Living and dining',
-      detail: 'A deep sofa at the media wall, a walnut table for eight.',
-      rect: [-2.92, -0.6, 2.92, 3.2],
-      position: [0.2, 1.6, 2.6],
-      target: [-2.8, 1.0, 0.0],
-    },
-    {
-      id: 'kitchen',
-      name: 'Kitchen',
-      detail: 'A Calacatta island, walnut joinery and integrated appliances.',
-      rect: [-2.92, -5.0, 2.92, -0.6],
-      position: [-1.8, 1.6, -1.0],
-      target: [0.6, 1.0, -4.6],
-      route: [[0.2, -1.25]],
-    },
-    {
-      id: 'primary',
-      name: 'Primary bedroom',
-      detail: 'A king bed, a walk-in wardrobe and its own ensuite.',
-      rect: [-6.5, -2.6, -3.08, 3.2],
-      position: [-3.6, 1.6, -2.0],
-      target: [-5.4, 0.8, 0.8],
-      route: [[0.2, -1.25], [-2.4, -1.25], [-2.4, -2.0]],
-    },
-    {
-      id: 'wardrobe',
-      name: 'Walk-in wardrobe',
-      detail: 'Open walnut shelving and hanging on two walls.',
-      rect: [-6.5, -5.0, -4.83, -2.68],
-      position: [-5.6, 1.6, -3.0],
-      target: [-5.9, 1.2, -4.8],
-      route: [[0.2, -1.25], [-2.4, -1.25], [-2.4, -2.0], [-3.6, -2.0], [-5.6, -2.2]],
-    },
-    {
-      id: 'ensuite',
-      floor: 'marble',
-      name: 'Ensuite',
-      detail: 'A walk-in shower, a floating vanity and marble all round.',
-      rect: [-4.67, -5.0, -3.08, -2.68],
-      position: [-3.9, 1.6, -3.0],
-      target: [-3.9, 1.0, -4.8],
-      route: [[0.2, -1.25], [-2.4, -1.25], [-2.4, -2.0], [-3.6, -2.0], [-3.9, -2.2]],
-    },
-    {
-      id: 'bedroom',
-      name: 'Second bedroom',
-      detail: 'A double bed and a window onto the terrace.',
-      rect: [3.08, -1.22, 6.5, 3.2],
-      position: [3.6, 1.6, -0.6],
-      target: [5.8, 0.8, 1.6],
-      route: [[0.2, -1.25], [2.5, -1.25], [2.5, -2.0], [3.6, -2.0]],
-    },
-    {
-      id: 'bathroom',
-      floor: 'marble',
-      name: 'Bathroom',
-      detail: 'A glass shower, a stone basin and brushed brass.',
-      rect: [4.28, -5.0, 6.5, -1.38],
-      position: [4.8, 1.6, -2.0],
-      target: [6.2, 1.0, -4.2],
-      route: [[0.2, -1.25], [2.5, -1.25], [2.5, -2.0], [3.6, -2.0]],
-    },
-    {
-      id: 'terrace',
-      floor: 'paving',
-      name: 'Terrace',
-      detail: 'Planting along the rail and a table for two.',
-      rect: [-6.5, 3.2, 6.5, 5.0],
-      position: [2.0, 1.6, 4.2],
-      target: [6.0, 0.6, 4.4],
-      route: [[-0.4, 2.6], [-0.4, 4.2]],
-      outdoor: true,
-    },
-  ],
-  facade: [
-    // South, onto the terrace: the primary bedroom, the living room and its slider, the second bedroom.
-    { from: [-6.5, 3.2], to: [-6.1, 3.2], kind: 'wall' },
-    { from: [-6.1, 3.2], to: [-3.4, 3.2], kind: 'glass' },
-    { from: [-3.4, 3.2], to: [-2.6, 3.2], kind: 'wall' },
-    { from: [-2.6, 3.2], to: [-1.2, 3.2], kind: 'glass' },
-    { from: [-1.2, 3.2], to: [0.4, 3.2], kind: 'door' },
-    { from: [0.4, 3.2], to: [2.6, 3.2], kind: 'glass' },
-    { from: [2.6, 3.2], to: [3.4, 3.2], kind: 'wall' },
-    { from: [3.4, 3.2], to: [6.1, 3.2], kind: 'glass' },
-    { from: [6.1, 3.2], to: [6.5, 3.2], kind: 'wall' },
-    { from: [-6.5, -5.0], to: [-6.5, 3.2], kind: 'wall' },
-    { from: [6.5, -5.0], to: [6.5, 3.2], kind: 'wall' },
-    { from: [-6.5, -5.0], to: [6.5, -5.0], kind: 'wall' },
-  ],
-  partitions: [
-    [-3.08, -5.0, -2.92, -2.4],
-    [-3.08, -1.6, -2.92, 3.2],
-    [-6.5, -2.68, -6.0, -2.52],
-    [-5.2, -2.68, -4.3, -2.52],
-    [-3.5, -2.68, -3.08, -2.52],
-    [-4.83, -5.0, -4.67, -2.68],
-    [2.92, -5.0, 3.08, -2.4],
-    [2.92, -1.6, 3.08, 3.2],
-    [3.08, -1.38, 3.2, -1.22],
-    [4.0, -1.38, 6.5, -1.22],
-    [4.12, -5.0, 4.28, -2.4],
-    [4.12, -1.6, 4.28, -1.38],
-  ],
-  doors: [
-    [-3.08, -2.4, -2.92, -1.6],
-    [-6.0, -2.68, -5.2, -2.52],
-    [-4.3, -2.68, -3.5, -2.52],
-    [2.92, -2.4, 3.08, -1.6],
-    [3.2, -1.38, 4.0, -1.22],
-    [4.12, -2.4, 4.28, -1.6],
-  ],
-  furniture: [
-    [-1.2, -0.7, -0.2, 1.9], // sofa
-    [-2.25, 0.1, -1.45, 1.1], // coffee table
-    [-2.92, -0.4, -2.55, 1.6], // media console
-    [-2.65, 2.0, -1.75, 2.8], // armchair
-    [0.5, -0.9, 2.7, 2.5], // dining
-    [-1.2, -3.1, 1.2, -2.1], // island
-    [-1.1, -2.0, 1.1, -1.5], // stools
-    [-1.6, -5.0, 2.9, -4.36], // kitchen run and fridge
-    [-6.5, -0.8, -3.8, 1.6], // king bed
-    [-6.5, -1.35, -5.9, 2.15], // nightstands
-    [-4.15, 2.2, -3.25, 3.05], // armchair
-    [-6.5, -5.0, -5.95, -2.7], // wardrobes
-    [-5.95, -5.0, -4.83, -4.45],
-    [-4.67, -4.4, -4.15, -3.1], // ensuite vanity
-    [-3.95, -5.0, -3.08, -3.9], // ensuite shower
-    [-4.6, -5.0, -4.1, -4.45], // ensuite WC
-    [3.9, -0.1, 6.5, 2.1], // second bed
-    [5.9, -0.65, 6.5, 2.65], // nightstands
-    [3.15, 2.2, 4.05, 3.05], // armchair
-    [3.08, -5.0, 4.12, -4.4], // linen cupboard
-    [6.0, -3.4, 6.5, -2.0], // bathroom vanity
-    [5.3, -5.0, 6.5, -3.8], // shower
-    [4.5, -5.0, 5.0, -4.45], // WC
-    [3.9, 3.5, 5.3, 4.8], // terrace table
-    [-6.4, 4.55, -3.4, 5.0], // planters
-    [1.0, 4.55, 3.4, 5.0],
-    [5.8, 4.3, 6.5, 5.0], // olive
-  ],
-};
-
-export const TOUR_SCENES: Readonly<Record<string, TourScene>> = {
-  penthouse: PENTHOUSE,
-  'one-bedroom': ONE_BEDROOM,
-  'two-bedroom': TWO_BEDROOM,
-};
-
-export interface SceneResidence {
-  type: 'one-bedroom' | 'two-bedroom' | 'three-bedroom' | 'penthouse';
-  bedrooms: number;
-  code: string;
-  floorLevel: number;
-  modelSlot?: string | null;
-}
-
-/** The typical layout for a kind of home: penthouses tour the penthouse, everything else by bedrooms. */
-export function baseSceneFor(residence: Pick<SceneResidence, 'type' | 'bedrooms'> | null): TourScene {
-  if (!residence || residence.type === 'penthouse') return PENTHOUSE;
-  return residence.bedrooms <= 1 ? ONE_BEDROOM : TWO_BEDROOM;
-}
-
-/** The side of the building a residence's rooms meet, and the turn that puts a scene's terrace there. */
-const FACING_YAW = { S: 0, N: Math.PI, E: Math.PI / 2, W: -Math.PI / 2 } as const;
-
-/**
- * A typical layout, set on the residence's own floor and turned so its glass
- * and balcony face the way the residence does — so stepping inside from the
- * building lands where the visitor clicked, at the height and outlook of that home.
- */
-export function placeScene(base: TourScene, r: Pick<SceneResidence, 'code' | 'floorLevel' | 'modelSlot'>): TourScene {
-  if (base.placement === 'fixed') return base;
-  const vols = unitVolumes(r.code, r.floorLevel, r.modelSlot).filter((v) => v.level === r.floorLevel);
-  if (!vols.length) return { ...base, level: r.floorLevel };
-  const u = vols.reduce<[number, number, number, number]>(
-    (a, { rect }) => [Math.min(a[0], rect[0]), Math.min(a[1], rect[1]), Math.max(a[2], rect[2]), Math.max(a[3], rect[3])],
-    [Infinity, Infinity, -Infinity, -Infinity],
-  );
-  const [fx0, fz0, fx1, fz1] = FOOTPRINT;
-  const near = 2.6;
-  const side = (['S', 'N', 'E', 'W'] as const).find((s) =>
-    s === 'S' ? fz1 - u[3] < near : s === 'N' ? u[1] - fz0 < near : s === 'E' ? fx1 - u[2] < near : u[0] - fx0 < near,
-  ) ?? 'S';
-  const yaw = FACING_YAW[side];
-  const cx = (u[0] + u[2]) / 2;
-  const cz = (u[1] + u[3]) / 2;
-  // The world point the scene's facade line lands on: the middle of the residence's outer edge.
-  const edge: PlanPoint = side === 'S' ? [cx, u[3]] : side === 'N' ? [cx, u[1]] : side === 'E' ? [u[2], cz] : [u[0], cz];
-  const [ex0, , ex1, ez1] = base.enclosed;
-  const lx = (ex0 + ex1) / 2;
-  const lz = ez1;
-  const cos = Math.cos(yaw);
-  const sin = Math.sin(yaw);
-  const round = (n: number) => Math.round(n * 100) / 100;
-  const offset: PlanPoint = [round(edge[0] - (lx * cos + lz * sin)), round(edge[1] - (-lx * sin + lz * cos))];
-  return { ...base, level: r.floorLevel, offset, yaw };
-}
-
-/** The interior a residence opens onto, placed in the building. Always a typical layout of its kind. */
-export function sceneFor(residence: SceneResidence | null): { scene: TourScene; typical: boolean } {
-  const base = baseSceneFor(residence);
-  return { scene: residence ? placeScene(base, residence) : base, typical: residence !== null };
+/** The interior a residence opens onto: its own home from the plans, or the show home when none is chosen. */
+export function sceneFor(residence: SceneResidence | null): { scene: TourScene; own: boolean } {
+  return residence ? residenceScene(residence) : { scene: PENTHOUSE, own: false };
 }
 
 /** A key that changes whenever the engine must rebuild or move the interior. */
-export const sceneKey = (s: TourScene) => `${s.id}@${s.level}:${s.offset[0]},${s.offset[1]}:${(s.yaw ?? 0).toFixed(3)}`;
+export const sceneKey = (s: TourScene) => `${s.id}@${s.level}`;
 
 export const roomById = (scene: TourScene, id: RoomId) => scene.rooms.find((r) => r.id === id) ?? scene.rooms[0]!;
 
-const inRect = (x: number, z: number, [x0, z0, x1, z1]: Rect) => x >= x0 && x <= x1 && z >= z0 && z <= z1;
-
 /** The room a point stands in; halls return null. Indoor rooms win over terraces. */
 export function roomAt(scene: TourScene, x: number, z: number): RoomId | null {
-  const indoor = scene.rooms.find((r) => !r.outdoor && inRect(x, z, r.rect));
-  return (indoor ?? scene.rooms.find((r) => r.outdoor && inRect(x, z, r.rect)))?.id ?? null;
-}
-
-const colliderCache = new WeakMap<TourScene, Rect[]>();
-/** Partitions, the solid parts of the facade and the furniture, as plan rectangles. */
-export function colliders(scene: TourScene): Rect[] {
-  let list = colliderCache.get(scene);
-  if (list) return list;
-  const t = 0.08;
-  const runs = scene.facade
-    .filter((f) => f.kind !== 'door')
-    .map(({ from: [ax, az], to: [bx, bz] }): Rect => [Math.min(ax, bx) - t, Math.min(az, bz) - t, Math.max(ax, bx) + t, Math.max(az, bz) + t]);
-  list = [...scene.partitions, ...runs, ...scene.furniture];
-  colliderCache.set(scene, list);
-  return list;
-}
-
-/** Can a visitor of radius 0.22 m stand here? */
-export function canWalk(scene: TourScene, x: number, z: number): boolean {
-  const [x0, z0, x1, z1] = scene.bounds;
-  const r = 0.22;
-  if (x < x0 + 0.3 || x > x1 - 0.3 || z < z0 + 0.3 || z > z1 - 0.3) return false;
-  return !colliders(scene).some(([a, b, c, d]) => x > a - r && x < c + r && z > b - r && z < d + r);
+  const indoor = scene.rooms.find((r) => !r.outdoor && roomRects(r).some((q) => inRect(x, z, q)));
+  return (indoor ?? scene.rooms.find((r) => r.outdoor && roomRects(r).some((q) => inRect(x, z, q))))?.id ?? null;
 }
 
 /** Waypoints between two rooms' hero views, sharing any common stretch of their routes. */
@@ -739,13 +432,20 @@ export function routeBetween(scene: TourScene, from: RoomId, to: RoomId): PlanPo
   return [...back, ...b.slice(k)];
 }
 
+/** The way from where the visitor stands to a room: by hand in the show home, found through the doors everywhere else. */
+export function wayTo(scene: TourScene, from: PlanPoint, fromRoom: RoomId, to: RoomId): PlanPoint[] {
+  if (scene.placement === 'show') return routeBetween(scene, fromRoom, to);
+  const [x, , z] = roomById(scene, to).position;
+  return findPath(scene, from, [x, z])?.slice(1, -1) ?? [];
+}
+
 export interface TwinState {
   place: Place;
   room: RoomId;
   environment: Environment;
   mode: InteriorMode;
   lights: boolean;
-  finish: 'oak' | 'walnut';
+  finish: FinishId;
 }
 
 export const INITIAL_TWIN: TwinState = {

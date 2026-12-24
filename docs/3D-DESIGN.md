@@ -8,7 +8,7 @@ One building, drawn twice from one description:
 
 | View | Where | What draws it |
 | --- | --- | --- |
-| The 3D Design page | `/3d-design` | `components/digital-twin/engine/Engine.ts`: sky, site, the building, the furnished penthouse tour |
+| The 3D Design page | `/3d-design` | `components/digital-twin/engine/Engine.ts`: sky, site, the building, a furnished tour of every residence |
 | The 3D model tab | Homepage "The Building", and `/residences` → 3D building | `components/explore/Building3D.tsx`: the same building, lit for dusk, with every residence tinted by its status |
 
 Both call the same `Building` class (`components/digital-twin/engine/building.ts`), which draws what
@@ -44,8 +44,10 @@ architect supplies them:
 - **Facade finishes and colour** — white plaster, walnut panels, glass balustrades and the rounded frames on the
   street face follow the supplied exterior render (`public/media/twin/exterior.png`), not a drawing.
 - **The name on the roof, the pergola over the east penthouse terrace, planting and furniture** — illustrative.
-- **Interior partitions** — an opened floor shows a generic furnished layout inside each home's real outline,
-  not the rooms the plans draw.
+- **Furniture, fabrics and finishes** — the plans place beds, sofas, kitchens and bathrooms, and the tours follow
+  them; what they look like is the model's own.
+- **The opened floor** — seen from outside, a lifted floor still shows a generic furnished layout inside each
+  home's real outline. The rooms the plans draw are in the tours.
 
 ### Residences and the plans
 
@@ -106,14 +108,41 @@ phone dress (`styles/mobile.css`) applies here as everywhere.
 The stage is composed like a film frame: the title names where the visitor stands, the edges darken so type
 and controls sit on the scene without panels of their own, and the dock is a strip of stills, one for each
 place to go. The residence list starts closed so the building is first seen whole, and opens when a floor is
-chosen. A selected residence shows under a render of its kind of home (`TYPE_IMAGE`, from the site's own media).
+chosen. A selected residence shows under a still of its own living room (`public/media/twin/homes`).
 The opening is the one authored moment: the scene develops out of the poster, the title settles, then the
 controls arrive in turn; `prefers-reduced-motion` removes all of it.
 
 Deep links: `?residence=e2` opens onto that home; `&tour=1` walks straight in.
 
-The furnished interior is one reference penthouse design, shown as a preview for every residence and labelled
-as such on the page. It is not the plan of any home in the PDF.
+## The tours
+
+Every residence opens onto its own home: its rooms, walls, doors, windows and balconies, traced from its floor's
+sheet of the PDF, on its own level and in its own place in the building.
+
+| File | Holds |
+| --- | --- |
+| `lib/residence-plans.ts` | The ten homes (and the first-floor variant of G), in plan metres `u`, `v`; which volume opens onto which; each home's fabrics and timber |
+| `lib/residence-views.json` | Where the camera stands in each room. Generated: run `npx tsx scripts/bake-tour-views.ts` in `apps/web` after any change to a plan |
+| `lib/tour-nav.ts` | What a visitor can walk through, and the way from room to room through the doors |
+| `engine/residence.ts` | Floors, walls, glazing, ceilings and balustrades of a home |
+| `engine/plan-interior.ts` | Its furniture, kitchens, bathrooms, curtains and lamps, one model per kind of `PlanItem` |
+
+Homes repeat up the building as the plans do: B1, B2 and B3 are one plan on three floors, each with its own
+outlook. The show home (`PENTHOUSE` in `lib/digital-twin.ts`, furnished in `engine/penthouse.ts`) is the reference
+penthouse of the renders, not the plan of any residence; it opens only when no residence is chosen.
+
+PH-A's sheet also draws a staff suite entered from the common gallery. It has no door to the home, so the tour
+leaves it out.
+
+- **Guided tour** — walks through every room in turn, standing `DWELL` seconds in each; any touch takes over.
+- **Resolution** — while the camera moves the scene draws at the device's live resolution. At rest indoors it is
+  redrawn once at 1.5 to 2 pixels per screen pixel, with ambient occlusion on any device with a mouse, and held
+  until something changes.
+- **Timber** — five floors (`floorTexture`), each with joinery in the tone that sets it off. A home opens in its
+  own; the visitor can change it.
+
+The stills on the residence cards go stale with the plans: `node scripts/render-home-stills.cjs` in `apps/web`
+renders them again.
 
 ## Verification
 
@@ -128,7 +157,7 @@ node scripts/verify-digital-twin.cjs          # needs the web server and the API
 plate, inside the footprint and clear of the atrium and its neighbours; every window sits inside its wall.
 
 The browser check loads the page, changes the hour, orbits, visits each place, opens a floor, selects a
-residence, walks the tour, checks 375 px for sideways scroll and checks the no-WebGL fallback. It prints the
+residence, tours it (rooms, the sharpened still, the guided tour, walk, dollhouse), checks 375 px for sideways scroll and checks the no-WebGL fallback. It prints the
 frame rate it saw and writes screenshots to `test-results/digital-twin/`. `E2E_WEB_URL` points it at another
 server; `E2E_CHANNEL=chrome` uses the installed Chrome instead of Playwright's Chromium. It does not submit an
 enquiry.

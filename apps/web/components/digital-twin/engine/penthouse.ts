@@ -263,8 +263,17 @@ export function basin(k: Kit, x: number, y: number, z: number) {
 }
 
 export function wc(k: Kit) {
-  k.rounded('ceramic', [0, 0.4, 0.26], [0.38, 0.3, 0.52], 0.12);
-  k.box('ceramic', -0.2, 0.5, 0.0, 0.2, 0.9, 0.04);
+  // Wall-hung: a tapered bowl, a slim closed seat, a concealed cistern behind the marble.
+  const oval = (r0: number, r1: number, y0: number, y1: number) => {
+    const g = new THREE.CylinderGeometry(r0, r1, y1 - y0, 40);
+    g.scale(1, 1, 1.36);
+    g.translate(0, (y0 + y1) / 2, 0.285);
+    k.add('ceramic', g);
+  };
+  oval(0.18, 0.11, 0.16, 0.4);
+  oval(0.186, 0.186, 0.405, 0.425);
+  oval(0.18, 0.186, 0.428, 0.445);
+  k.box('ceramic', -0.15, 0.2, 0, 0.15, 0.4, 0.2);
   k.box('brass', -0.12, 1.0, 0.0, 0.12, 1.14, 0.012);
 }
 

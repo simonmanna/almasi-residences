@@ -17,12 +17,14 @@ import {
   sceneFor,
   sceneKey,
   type Environment,
+  type FinishId,
   type InteriorMode,
   type Place,
   type RoomId,
   type TourScene,
   type TwinState,
 } from '../../lib/digital-twin';
+import { roomRects } from '../../lib/tour-nav';
 import type { EngineUnit, Quality, TwinEngine } from './engine/Engine';
 import { useAmbience } from './ambience';
 import styles from './DigitalTwin.module.css';
@@ -53,11 +55,10 @@ function price(r: Residence): string | null {
 }
 
 /** What the 3D interior shows for a residence, said plainly beside its own figures. */
-function layoutText(r: Residence): string {
-  if (r.type === 'penthouse') return `Our penthouse design, furnished. Residence ${r.label} is ${r.areaSqm} m² with ${r.bedrooms} bedrooms; its own plan is under Floor plan.`;
-  const layout = r.bedrooms <= 1 ? 'one-bedroom' : 'two-bedroom';
-  const kind = r.bedrooms > 2 ? `The closest typical layout (${layout})` : `The typical ${layout} layout`;
-  return `${kind} from the approved plans, set where Residence ${r.label} sits on the building. Residence ${r.label} is ${r.areaSqm} m²; its own plan is under Floor plan.`;
+function layoutText(r: Residence, own: boolean): string {
+  return own
+    ? `Residence ${r.label}, room by room from the architect’s plan of its floor. Furniture and finishes are our suggestion.`
+    : `A home of the same kind as Residence ${r.label}, from the architect’s plans. Its own plan is under Floor plan.`;
 }
 
 const DOCK_LABEL: Record<Exclude<Place, 'residence'>, string> = {
@@ -68,13 +69,13 @@ const DOCK_LABEL: Record<Exclude<Place, 'residence'>, string> = {
   garden: 'Gardens',
 };
 
-/** A render of each kind of home, from the site's own media, for the residence card. */
-const TYPE_IMAGE: Record<Residence['type'], { src: string; alt: string }> = {
-  'one-bedroom': { src: '/media/almasi/one-living.jpg', alt: 'A one-bedroom living room at dusk' },
-  'two-bedroom': { src: '/media/almasi/living-2br.jpg', alt: 'A two-bedroom living room at dusk' },
-  'three-bedroom': { src: '/media/almasi/living-2br.jpg', alt: 'A living room at dusk' },
-  penthouse: { src: '/media/almasi/ph-living.jpg', alt: 'A penthouse living room at dusk' },
-};
+const FINISHES: { id: FinishId; label: string }[] = [
+  { id: 'oak', label: 'Natural oak' },
+  { id: 'ash', label: 'Pale ash' },
+  { id: 'chevron', label: 'Oak chevron' },
+  { id: 'walnut', label: 'Walnut' },
+  { id: 'smoke', label: 'Smoked oak' },
+];
 
 const GALLERY: readonly (readonly [src: string, caption: string])[] = [
   ['/media/almasi/aerial.jpg', 'Almasi from above'],
@@ -155,18 +156,19 @@ export function DigitalTwin() {
   const [touched, setTouched] = useState(false);
   const [sheet, setSheet] = useState<'none' | 'list' | 'card' | 'rooms'>('none');
   const [listOpen, setListOpen] = useState(false);
+  const [guide, setGuide] = useState<{ step: number; of: number } | null>(null);
   const [sound, setSound] = useState(false);
   const deepLink = useRef<{ key: string | null; tour: boolean } | null>(null);
   const [linkWaited, setLinkWaited] = useState(false);
 
   const selected = residences.find((r) => r.id === selectedId) ?? null;
-  // The interior follows the residence: its kind of layout, on its floor, facing its way.
-  const placed = selected ? sceneFor(selected).scene : sceneFor(null).scene;
+  // The interior is the residence's own, from the plan of its floor.
+  const { scene: placed, own } = sceneFor(selected);
   const tourKey = sceneKey(placed);
   const tourRef = useRef(placed);
   if (sceneKey(tourRef.current) !== tourKey) tourRef.current = placed;
   const tour = tourRef.current;
-  const layoutNote = selected ? layoutText(selected) : null;
+  const layoutNote = selected ? layoutText(selected, own) : null;
   useAmbience(sound, state.place === 'residence');
   const hovered = residences.find((r) => r.id === hoveredId) ?? null;
   const availableCount = residences.filter((r) => r.publicStatus === 'available').length;
@@ -247,6 +249,7 @@ export function DigitalTwin() {
             caption: setCaption,
             fade: setFading,
             quality: setQuality,
+            guide: setGuide,
             interacted: () => {
               setTouched(true);
               setCinematic(false);
@@ -296,7 +299,10 @@ export function DigitalTwin() {
 
   useEffect(() => engine.current?.setUnits(units), [units, phase]);
   useEffect(() => {
-    if (phase === 'ready') void engine.current?.setInterior(tourRef.current);
+    if (phase !== 'ready') return;
+    void engine.current?.setInterior(tourRef.current);
+    // Every home opens in the timber chosen for it.
+    setState((s) => ({ ...s, finish: tourRef.current.finish ?? 'oak' }));
   }, [tourKey, phase]);
   // The residence's own approved plan, as its page shows it, for the Floor plan dialog.
   const [plans, setPlans] = useState<Record<string, PublicMediaDto | null>>({});
@@ -378,7 +384,7 @@ export function DigitalTwin() {
     setSheet('none');
     setCinematic(false);
     engine.current?.enterResidence(room);
-    emit('residence_entered', { residence: selected?.code ?? tour.id, scene: tour.id, typical: !!selected });
+    emit('residence_entered', { residence: selected?.code ?? tour.id, scene: tour.id, own });
   };
   enterRef.current = enter;
 
@@ -399,6 +405,17 @@ export function DigitalTwin() {
     setState((s) => ({ ...s, mode }));
     engine.current?.setMode(mode);
     if (mode === 'dollhouse') emit('dollhouse_opened', { residence: selected?.code });
+  };
+
+  const toggleGuide = () => {
+    if (guide) {
+      engine.current?.stopGuide();
+      return;
+    }
+    setState((s) => ({ ...s, mode: 'tour' }));
+    setSheet('none');
+    engine.current?.startGuide();
+    emit('guided_tour_started', { residence: selected?.code });
   };
 
   const toggleCinematic = () => {
@@ -658,7 +675,7 @@ export function DigitalTwin() {
               ))}
               {!shown.length && (
                 <p className={styles.empty}>
-                  {ready ? 'No residences on this floor.' : 'Live availability is loading. You can still explore the building and the reference residence.'}
+                  {ready ? 'No residences on this floor.' : 'Live availability is loading. You can still explore the building and the show home.'}
                 </p>
               )}
             </div>
@@ -669,7 +686,7 @@ export function DigitalTwin() {
         {selected && !inside && (
           <aside className={styles.card} data-sheet={sheet === 'card'} aria-label={`Residence ${selected.label}`}>
             <div className={styles.cardMedia}>
-              <Image src={TYPE_IMAGE[selected.type].src} alt={TYPE_IMAGE[selected.type].alt} fill sizes="(max-width: 820px) 100vw, 380px" quality={70} />
+              <Image src={`/media/twin/homes/${placed.id}.jpg`} alt={`The living room of Residence ${selected.label} in the 3D model`} fill sizes="(max-width: 820px) 100vw, 380px" quality={70} />
               <div className={styles.cardTitle}>
                 <h2>Residence {selected.label}</h2>
                 <p>{selected.floorLabel}</p>
@@ -689,7 +706,7 @@ export function DigitalTwin() {
               {price(selected) && <strong>{price(selected)}</strong>}
             </div>
             <button className={styles.primary} onClick={() => enter()}>
-              Enter 3D tour <Icon name="arrow" />
+              Tour Residence {selected.label} <Icon name="arrow" />
             </button>
             <div className={styles.secondary}>
               <button onClick={showPlan}>Floor plan</button>
@@ -713,7 +730,7 @@ export function DigitalTwin() {
             </p>
             {selected && (
               <p className={styles.demo}>
-                <b>3D layout</b>
+                <b>{own ? 'Its own layout' : '3D layout'}</b>
                 {layoutNote}
               </p>
             )}
@@ -731,13 +748,14 @@ export function DigitalTwin() {
               <select
                 value={state.finish}
                 onChange={(e) => {
-                  const f = e.target.value as TwinState['finish'];
+                  const f = e.target.value as FinishId;
                   setState((s) => ({ ...s, finish: f }));
                   engine.current?.setFinish(f);
                 }}
               >
-                <option value="oak">Natural oak</option>
-                <option value="walnut">Smoked walnut</option>
+                {FINISHES.map((f) => (
+                  <option key={f.id} value={f.id}>{f.label}</option>
+                ))}
               </select>
             </label>
             <div className={styles.panelActions}>
@@ -783,7 +801,7 @@ export function DigitalTwin() {
                   {cinematic ? 'Stop film' : 'Cinematic'}
                 </button>
                 <button className={styles.dockAccent} onClick={() => enter()}>
-                  {selected ? '3D tour' : 'Penthouse tour'}
+                  {selected ? `Tour ${selected.label}` : 'Show home tour'}
                 </button>
                 <button className={styles.mobileOnly} onClick={() => setSheet(sheet === 'list' ? 'none' : 'list')}>
                   Residences
@@ -791,6 +809,10 @@ export function DigitalTwin() {
               </>
             ) : (
               <>
+                <button className={styles.dockAccent} aria-pressed={!!guide} onClick={toggleGuide}>
+                  {guide ? `Stop tour, ${guide.step} of ${guide.of}` : 'Guided tour'}
+                </button>
+                <span className={styles.sep} aria-hidden />
                 {MODES.map((m) => (
                   <button key={m.id} aria-pressed={state.mode === m.id} onClick={() => setMode(m.id)}>
                     {m.label}
@@ -849,11 +871,11 @@ export function DigitalTwin() {
           </h2>
           <p>
             Almasi rises five storeys above Kimihurura{intro ? `: ${intro}` : ''}. Explore the building, open any floor, and step
-            inside a furnished home — the one-bedroom, two-bedroom and penthouse layouts of the approved plans.
+            inside any home: each has a furnished tour of its own, room by room.
           </p>
           <p className={styles.note}>
-            An architectural interpretation for illustration. Each residence opens onto the typical layout of its kind, placed where
-            it sits in the building; its own approved plan, area and price are shown beside it and on its page.
+            An architectural interpretation for illustration. Rooms, walls, doors and windows follow the architect’s floor plans;
+            furniture, fabrics and finishes are suggestions. Each residence’s approved plan, area and price are on its page.
           </p>
         </div>
         <div className={styles.gallery}>
@@ -919,7 +941,8 @@ export function DigitalTwin() {
         <ul className={styles.helpList}>
           <li><b>Orbit</b> Drag the building. Scroll or pinch to zoom. Arrow keys work too.</li>
           <li><b>Choose</b> Click any residence on the facade, a floor on the right, or a row in the list.</li>
-          <li><b>Step inside</b> Choose Enter 3D tour on any residence, or Penthouse tour. Rings lead from room to room.</li>
+          <li><b>Step inside</b> Choose Tour on any residence: every home has its own. Rings lead from room to room.</li>
+          <li><b>Guided tour</b> Sit back and be walked through every room. Touch anything to take over.</li>
           <li><b>Walk</b> In Walk mode use W A S D, the arrow keys or the on-screen stick; drag to look.</li>
           <li><b>Dollhouse</b> See the whole home from above, then click a room to drop into it.</li>
           <li><b>Light</b> Day, Sunset and Night change the hour; Availability colours every home by status.</li>
@@ -963,7 +986,7 @@ function Plan({
   ];
   return (
     <svg className={styles.plan} viewBox={`-10 -10 ${w + 20} ${h + 20}`} role={onRoom ? 'group' : 'img'} aria-label={`${scene.name} floor plan`}>
-      <rect className={styles.planTerrace} x={0} y={0} width={w} height={h} />
+      {scene.placement === 'show' && <rect className={styles.planTerrace} x={0} y={0} width={w} height={h} />}
       {scene.rooms.map((r) => {
         const [x0, z0, x1, z1] = r.rect;
         const active = r.id === current;
@@ -988,7 +1011,9 @@ function Plan({
                 : undefined
             }
           >
-            <rect x={PX(x0)} y={PZ(z0)} width={(x1 - x0) * S} height={(z1 - z0) * S} />
+            {roomRects(r).map(([a, b, c, d], i) => (
+              <rect key={i} x={PX(a)} y={PZ(b)} width={(c - a) * S} height={(d - b) * S} />
+            ))}
             {!compact && (
               <text x={PX((x0 + x1) / 2)} y={PZ((z0 + z1) / 2) + fontSize * 0.36} textAnchor="middle" style={{ fontSize }}>
                 {r.name}
@@ -1003,7 +1028,7 @@ function Plan({
       {scene.facade
         .filter((f) => f.kind !== 'wall')
         .map((f, i) => (
-          <line key={i} className={f.kind === 'glass' ? styles.planGlass : styles.planDoor} x1={PX(f.from[0])} y1={PZ(f.from[1])} x2={PX(f.to[0])} y2={PZ(f.to[1])} />
+          <line key={i} className={f.kind === 'glass' || f.kind === 'high' ? styles.planGlass : styles.planDoor} x1={PX(f.from[0])} y1={PZ(f.from[1])} x2={PX(f.to[0])} y2={PZ(f.to[1])} />
         ))}
       {pose && (
         <g transform={`translate(${PX(pose.x)} ${PZ(pose.z)}) rotate(${(-pose.yaw * 180) / Math.PI + 180})`}>

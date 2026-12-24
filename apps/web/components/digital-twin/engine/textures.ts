@@ -191,6 +191,116 @@ export function woodTexture(kind: 'oak' | 'walnut' | 'teak') {
   return texture(c);
 }
 
+export type Timber = 'oak' | 'walnut' | 'ash' | 'smoke' | 'chevron';
+
+const TIMBER: Record<Timber, [number, number, number, number, number, number]> = {
+  oak: [205, 170, 128, 158, 118, 80],
+  walnut: [128, 88, 60, 74, 48, 32],
+  ash: [222, 204, 176, 184, 160, 128],
+  smoke: [112, 98, 84, 66, 55, 46],
+  chevron: [192, 150, 106, 142, 102, 68],
+};
+
+/** Grain running along U: one band per board, each its own cut of the log. */
+function grain(tone: (typeof TIMBER)[Timber], boards: number, height: number) {
+  const W = 512;
+  const [r0, g0, b0, r1, g1, b1] = tone;
+  const { c, g } = canvas(W, height);
+  const img = g.createImageData(W, height);
+  for (let y = 0; y < height; y++) {
+    const board = Math.floor((y / height) * boards);
+    const v = (y / height) * boards - board;
+    const shade = (((board * 47) % 11) / 11 - 0.5) * 0.26;
+    const heart = 0.3 + ((board * 29) % 7) / 17;
+    for (let x = 0; x < W; x++) {
+      const u = x / W;
+      const sway = noise(u * 4, board * 1.7 + v, 4, 2);
+      // Cathedral figure widens away from the heart of the board; fine pores run along it.
+      const rings = Math.sin((Math.abs(v - heart) * 4 + sway * 2) * 6.283) * 0.5 + 0.5;
+      const pores = noise(u * 8, v * 90 + board * 13, 256, 2);
+      const t = Math.min(1, Math.max(0, 0.2 + rings * 0.13 + pores * 0.44 + shade));
+      const i = (y * W + x) * 4;
+      img.data[i] = mix(r0, r1, t);
+      img.data[i + 1] = mix(g0, g1, t);
+      img.data[i + 2] = mix(b0, b1, t);
+      img.data[i + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+/** Metres of floor one tile of `floorTexture` covers. */
+export const FLOOR_TILE = 2.4;
+
+/** A timber floor at about a millimetre a pixel: 200 mm boards in staggered lengths, or a chevron. */
+export function floorTexture(kind: Timber, size = 2048) {
+  const { c, g } = canvas(size);
+  const boards = 12;
+  const src = grain(TIMBER[kind], boards, 1536);
+  const seam = kind === 'smoke' || kind === 'walnut' ? 'rgba(18,10,6,0.75)' : 'rgba(58,36,20,0.62)';
+  g.imageSmoothingQuality = 'high';
+  g.strokeStyle = seam;
+  g.lineWidth = 2;
+  if (kind !== 'chevron') {
+    const h = size / boards;
+    const sh = src.height / boards;
+    for (let i = 0; i < boards; i++) {
+      const start = (((i * 5) % 12) / 12) * size;
+      for (const x of [start - size, start]) g.drawImage(src, 0, i * sh, src.width, sh, x, i * h, size, h);
+      for (const x of [start, (start + size / 2) % size]) {
+        g.beginPath();
+        g.moveTo(x, i * h);
+        g.lineTo(x, (i + 1) * h);
+        g.stroke();
+      }
+      g.beginPath();
+      g.moveTo(0, i * h);
+      g.lineTo(size, i * h);
+      g.stroke();
+    }
+    return texture(c);
+  }
+  // Four columns of boards cut at 45 degrees, mirrored so the ends meet in a line.
+  const col = size / 4;
+  const step = size / 16;
+  for (let k = 0; k < 4; k++) {
+    g.save();
+    g.beginPath();
+    g.rect(k * col, 0, col, size);
+    g.clip();
+    const s = k % 2 ? 1 : -1;
+    for (let i = -5; i < 21; i++) {
+      const id = (((i % 16) + 16) % 16) + k * 5;
+      g.save();
+      g.setTransform(1, s, 0, 1, k * col, i * step + (s < 0 ? col : 0));
+      g.drawImage(src, (id * 61) % 200, ((id * 7) % boards) * (src.height / boards), 300, src.height / boards, 0, 0, col, step);
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.lineTo(col, 0);
+      g.stroke();
+      g.restore();
+    }
+    g.restore();
+    g.beginPath();
+    g.moveTo(k * col, 0);
+    g.lineTo(k * col, size);
+    g.stroke();
+  }
+  return texture(c);
+}
+
+/** Cabinet veneer: the grain stands upright and has no board joints. */
+export function veneerTexture(kind: 'oak' | 'walnut') {
+  const src = grain(TIMBER[kind], 3, 768);
+  const { c, g } = canvas(1024);
+  g.translate(1024, 0);
+  g.rotate(Math.PI / 2);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(src, 0, 0, 1024, 1024);
+  return texture(c);
+}
+
 /** Calacatta-like: warm white with soft grey and gold veins. */
 export function marbleTexture(dark = false) {
   const size = dark ? 512 : 1024;
@@ -376,7 +486,8 @@ export function scallopTexture() {
 
 /** Artwork for the residence walls: warm abstract fields. */
 export function artTexture(seed: number) {
-  const { c, g } = canvas(256, 320);
+  const { c, g } = canvas(768, 960);
+  g.scale(3, 3);
   const palettes = [
     ['#E9DCC6', '#C48A5A', '#6E4B35', '#2F3B35'],
     ['#EDE6DA', '#9DA792', '#C9A77C', '#3A342E'],
