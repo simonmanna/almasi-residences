@@ -239,14 +239,10 @@ function drawWall(b: Bucket, w: Wall, level: number, lit: boolean) {
 
 function drawBalcony(b: Bucket, bal: Balcony, level: number, seed: number) {
   const [x0, z0, x1, z1] = bal.rect;
-  // Where a rounded frame takes the slab's end, the slab stops short of the curve.
-  const wing = z1 === WEST_WING[3] && x1 - x0 > 8;
-  const s0 = wing && x0 === WEST_WING[0] && (level === 1 || level === 3) ? x0 + 0.6 : x0;
-  const s1 = wing && x1 === EAST_WING[2] && (level === 2 || level === 4) ? x1 - 0.6 : x1;
-  b.box('slab', s0, 0, z0, s1, 0.3, z1);
+  b.box('slab', x0, 0, z0, x1, 0.3, z1);
   for (const side of bal.rails) rail(b, side, bal.rect, 0.3);
   if (level >= 1) {
-    soffit(b, [s0, z0, s1, z1]);
+    soffit(b, bal.rect);
     soffitLights(b, bal.rect, -0.016);
   }
   const alongX = x1 - x0 >= z1 - z0;
@@ -301,25 +297,6 @@ function drawPlan(b: Bucket, plan: LevelPlan) {
   }
 }
 
-/**
- * The rounded frames of the supplied render: taupe around the west wing's
- * balconies, slate around the east wing's, on alternate floors, each with a
- * line of light tucked inside its front edge.
- */
-function signature(b: Bucket, level: number) {
-  const west = level === 1 || level === 3;
-  const [x0, z0, x1, z1] = west ? WEST_WING : EAST_WING;
-  const a = x0 - (west ? 0.28 : 0.06);
-  const c = x1 + (west ? 0.06 : 0.28);
-  const front = z1 + 0.3;
-  const t = 0.36;
-  // The top floor's frame runs up into the roof's own edge.
-  const top = level === PENTHOUSE_LEVEL ? F + 0.02 : F + 0.34;
-  b.add(west ? 'frameTaupe' : 'frameSlate', frameGeometry(a, -0.1, c, top, t, 0.95, z0 + 0.02, front - z0 - 0.02));
-  b.box('led', a + 0.95, top - t - 0.045, front - 0.12, c - 0.95, top - t - 0.02, front - 0.08);
-  for (const x of [a + t + 0.02, c - t - 0.045]) b.box('led', x, 0.75, front - 0.12, x + 0.025, top - 0.95, front - 0.08);
-}
-
 /** On the west face, a frame two storeys tall ties the inset balconies between the fin screens together. */
 function westFrame(b: Bucket, level: number) {
   if (level !== 2 && level !== 3) return;
@@ -347,7 +324,6 @@ function residentialLevel(b: Bucket, level: number) {
   const plan = planFor(level);
   if (!plan) return;
   drawPlan(b, plan);
-  signature(b, level);
   westFrame(b, level);
   if (level === PENTHOUSE_LEVEL) {
     louvres(b);

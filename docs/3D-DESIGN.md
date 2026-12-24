@@ -113,7 +113,8 @@ each place and save the frame.
 | `foliage`, `bloom`, `leaf`, `grass`, `bark` | ambientCG: `LeafSet024`, `LeafSet022`, `LeafSet004`, `Grass004`, `Bark012` |
 | `frond` | Drawn for this page |
 
-The facade's finishes and the shape of its frames follow `public/media/twin/exterior.png`. The neighbouring houses,
+The facade's finishes follow `public/media/twin/exterior.png`, except its rounded balcony frames: every front
+balcony is a plain slab with a glass rail, at the owner's request. The neighbouring houses,
 the hills and the car are illustrative, not a survey of Kimihurura.
 
 `public/models/almasi/*.glb` and `blender/` belong to an earlier version of this page and are not loaded.
