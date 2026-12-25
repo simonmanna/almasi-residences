@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import type { TourScene } from '../../../lib/digital-twin';
-import { Bucket, bush, pottedPlant, rand, roundedRectShape, type V3 } from './geometry';
+import { roomAt, type TourScene } from '../../../lib/digital-twin';
+import { bouquet, housePlant, oliveTree, type Room, type Species } from './botany';
+import { Bucket, bush, rand, roundedRectShape, type V3 } from './geometry';
 import type { Materials } from './materials';
 import type { InteriorLight } from './residence';
 import { artTexture } from './textures';
@@ -157,14 +158,7 @@ export function globe(c: Bucket, x: number, y: number, z: number, r: number, H: 
 }
 
 export function olive(b: Bucket, x: number, z: number, s = 1, seed = 55) {
-  b.cylinder('potDark', [x, 0.3 * s, z], 0.34 * s, 0.26 * s, 0.6 * s, 24);
-  b.cylinder('bark', [x, 1.05 * s, z], 0.035 * s, 0.06 * s, 1.1 * s, 8);
-  rand(seed);
-  for (let i = 0; i < 9; i++) {
-    const r = (0.26 + rand() * 0.12) * s;
-    const [dx, dy, dz] = [(rand() - 0.5) * 0.8 * s, (1.65 + rand() * 0.55) * s, (rand() - 0.5) * 0.8 * s];
-    bush(b, 'hedge', x + dx, dy, z + dz, [r, r * 0.75, r], seed + i, 12);
-  }
+  oliveTree(b, x, z, 2.1 * s, seed);
 }
 
 export function books(k: Kit, x: number, y: number, z: number) {
@@ -176,20 +170,39 @@ export function books(k: Kit, x: number, y: number, z: number) {
   }
 }
 
-/** A potted plant, kept small enough where a room is viewed from beside it that no leaf hangs before the camera. */
-export function plant(b: Bucket, scene: TourScene, pot: string, x: number, z: number, scale: number, seed: number) {
+/** Metres from a spot to the nearest wall or pane in a direction. */
+function roomFrom(scene: TourScene, x: number, z: number): Room {
+  const stops = [
+    ...scene.partitions,
+    ...scene.facade.map(({ from: [ax, az], to: [bx, bz] }) => [Math.min(ax, bx) - 0.06, Math.min(az, bz) - 0.06, Math.max(ax, bx) + 0.06, Math.max(az, bz) + 0.06] as const),
+    ...(scene.items ?? []).filter((i) => i.tall).flatMap((i) => i.solid ?? []),
+  ];
+  return (spin) => {
+    const [dx, dz] = [Math.sin(spin), Math.cos(spin)];
+    for (let d = 0.1; d < 1.4; d += 0.05) {
+      const [px, pz] = [x + dx * d, z + dz * d];
+      if (stops.some(([a, b, c, e]) => px > a && px < c && pz > b && pz < e)) return d - 0.05;
+    }
+    return 1.4;
+  };
+}
+
+/** Which plant suits a height: tall and airy for a living room's corner, full and low beside a bed. */
+const TALL: readonly Species[] = ['strelitzia', 'fig', 'kentia'];
+const MIDDLING: readonly Species[] = ['monstera', 'fig', 'sansevieria', 'strelitzia'];
+
+/** A house plant, kept small enough where a room is viewed from beside it that no leaf hangs before the camera. */
+export function plant(b: Bucket, scene: TourScene, pot: string, x: number, z: number, scale: number, seed: number, nth = Math.abs(Math.round(x * 3 + z * 7))) {
   const eye = Math.min(...scene.rooms.map((r) => Math.hypot(r.position[0] - x, r.position[2] - z)));
-  pottedPlant(b, pot, 'leaf', x, 0, z, eye < scale * 1.1 ? Math.min(scale, Math.max(0.55, eye * 0.8)) : scale, seed);
+  const close = eye < scale * 1.1;
+  const size = close ? Math.min(scale, Math.max(0.55, eye * 0.8)) : scale;
+  const wet = roomAt(scene, x, z);
+  const species = close || size < 1 || scene.rooms.find((r) => r.id === wet)?.floor === 'marble' ? 'sansevieria' : size >= 1.4 ? TALL[nth % TALL.length]! : MIDDLING[nth % MIDDLING.length]!;
+  housePlant(b, species, pot, x, z, species === 'sansevieria' ? Math.min(1.05, size * 0.85) : size * 1.22, seed, roomFrom(scene, x, z));
 }
 
 export function flowers(k: Kit, x: number, y: number, z: number, seed: number) {
-  k.cyl('ceramic', [x, y + 0.13, z], 0.09, 0.07, 0.26, 20);
-  rand(seed);
-  for (let i = 0; i < 11; i++) {
-    const a = rand() * Math.PI * 2;
-    const r = rand() * 0.14;
-    k.sphere(i % 3 ? 'duvet' : 'sage', [x + Math.cos(a) * r, y + 0.36 + rand() * 0.14, z + Math.sin(a) * r], 0.045 + rand() * 0.02, [1, 0.8, 1], 10);
-  }
+  bouquet(k.add, x, y, z, seed);
 }
 
 export function curtain(b: Bucket, mats: Materials, root: THREE.Group, x: number, z: number, w: number, ry: number, H: number) {

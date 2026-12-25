@@ -29,6 +29,8 @@ export class ResidenceInterior {
   readonly root = new THREE.Group();
   /** Lifted off in the dollhouse. */
   readonly ceiling = new THREE.Group();
+  /** Leaves cut from solid cards; passes that see only the cards leave them out. */
+  foliage: THREE.Object3D[] = [];
   private lamplight: THREE.Data3DTexture | null = null;
   private depth = new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 
@@ -58,11 +60,12 @@ export class ResidenceInterior {
     furnish({ b, c, root: this.root, mats: this.mats, scene: this.scene, lights, quality });
     // Furniture is kept room by room: whatever is behind the visitor is not drawn.
     const zone = (x: number, z: number) => roomAt(this.scene, x, z) ?? '';
-    b.build(this.root, this.material, {
+    const meshes = b.build(this.root, this.material, {
       zone,
       uvScale: (k) => UV[k] ?? null,
       shadows: (k) => ({ cast: !NO_SHADOW.has(k), receive: !NO_SHADOW.has(k) }),
     });
+    this.foliage = meshes.filter((m) => (m.material as THREE.Material).alphaTest > 0);
     c.build(this.ceiling, this.material, { uvScale: (k) => UV[k] ?? null, shadows: (k) => ({ cast: k === 'walnut' || k === 'plaster', receive: true }) });
     this.root.add(this.ceiling);
     this.lamplight = lampTexture(measureLamps(this.scene, lights));

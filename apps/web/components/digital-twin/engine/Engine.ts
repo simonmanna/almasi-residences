@@ -1465,10 +1465,11 @@ export class TwinEngine {
     // The pass sees geometry, not the holes in a leaf: leave the leaves out of it.
     const render = ao.render.bind(ao);
     ao.render = (...args: Parameters<typeof render>) => {
-      const shown = this.landscape.foliage.map((o) => o.visible);
-      for (const o of this.landscape.foliage) o.visible = false;
+      const leaves = [...this.landscape.foliage, ...this.residence.foliage];
+      const shown = leaves.map((o) => o.visible);
+      for (const o of leaves) o.visible = false;
       render(...args);
-      this.landscape.foliage.forEach((o, i) => (o.visible = shown[i]!));
+      leaves.forEach((o, i) => (o.visible = shown[i]!));
     };
     ao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.4, thickness: 1.2, scale: 1, samples: 12 });
     return ao;

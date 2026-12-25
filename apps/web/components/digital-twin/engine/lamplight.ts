@@ -188,6 +188,16 @@ const APPLY = `
   irradiance += lampColor * lamps.w;
 }`;
 
+/**
+ * Reflections come from a studio of bright panels. Polished stone seen at a
+ * shallow angle would mirror one at full strength, as no lit ceiling here could:
+ * keep a reflection within what the room itself holds.
+ */
+const CALM = `
+#include <lights_fragment_maps>
+radiance = min( radiance, vec3( 1.1 ) );
+clearcoatRadiance = min( clearcoatRadiance, vec3( 1.1 ) );`;
+
 /** Teaches a standard or physical material to take its lamplight from the grid. */
 export function lampLit<M extends THREE.Material>(m: M, u: LampUniforms): M {
   // Glass shows what is behind it; lamplight on the pane itself is not worth its price.
@@ -198,7 +208,7 @@ export function lampLit<M extends THREE.Material>(m: M, u: LampUniforms): M {
   m.onBeforeCompile = (s, r) => {
     before(s, r);
     Object.assign(s.uniforms, u);
-    s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', DECLARE).replace('#include <lights_fragment_begin>', APPLY);
+    s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', DECLARE).replace('#include <lights_fragment_begin>', APPLY).replace('#include <lights_fragment_maps>', CALM);
   };
   m.customProgramCacheKey = () => `lamplit:${plain}`;
   return m;

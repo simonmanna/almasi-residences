@@ -88,6 +88,20 @@ export class Materials {
       m.customProgramCacheKey = () => 'leafy';
       return m;
     };
+    // A leaf by the window: waxy above, and a little of the light behind it comes through.
+    const housePlant = (kind: T.LeafKind | null, p: THREE.MeshStandardMaterialParameters = {}) => () => {
+      const skin = kind ? T.leafTexture(kind) : null;
+      const m = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, alphaTest: 0.42, roughness: 0.42, ...p });
+      if (skin) {
+        m.map = m.emissiveMap = tex(skin.map);
+        m.alphaMap = m.bumpMap = tex(skin.cut);
+        m.bumpScale = 1.4;
+      } else m.emissiveMap = m.map;
+      m.emissive.set('#FFFFFF');
+      m.emissiveIntensity = 0.035;
+      m.alphaToCoverage = true;
+      return m;
+    };
     const light = (r: number, g: number, b: number) => () => new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), toneMapped: true });
 
     const defs: Record<string, Entry> = {
@@ -152,6 +166,14 @@ export class Materials {
       },
       // Landscape.
       leaf: { make: leafy({ color: '#C4D0B4', map: leaf, roughness: 0.72, alphaTest: 0.4, envMapIntensity: 0.45 }) },
+      figLeaf: { make: housePlant('fig') },
+      monsteraLeaf: { make: housePlant('monstera', { roughness: 0.34 }) },
+      paddleLeaf: { make: housePlant('paddle', { roughness: 0.46 }) },
+      swordLeaf: { make: housePlant('sword', { roughness: 0.5 }) },
+      frondLeaf: { make: housePlant(null, { map: frond, color: '#B9CC9C', roughness: 0.55, alphaTest: 0.34 }) },
+      petal: { make: std({ color: '#F7EFE6', roughness: 0.75, side: THREE.DoubleSide, emissive: '#F7E6D8', emissiveIntensity: 0.05 }) },
+      petalBlush: { make: std({ color: '#EDB9B4', roughness: 0.75, side: THREE.DoubleSide, emissive: '#EDB9B4', emissiveIntensity: 0.05 }) },
+      pebble: { make: std({ color: '#CFC6B8', roughness: 0.7 }) },
       stem: { make: std({ color: '#5F7440', roughness: 0.7 }) },
       soil: { make: std({ color: '#2E241C', roughness: 1 }) },
       palmLeaf: { make: leafy({ color: '#D3DCBE', map: frond, roughness: 0.5, alphaTest: 0.32 }) },

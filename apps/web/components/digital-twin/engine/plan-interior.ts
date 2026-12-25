@@ -332,7 +332,7 @@ function planter(b: Bucket, it: PlanItem, seed: number) {
     const r = 0.17 + rand() * 0.07;
     const off = (rand() - 0.5) * 0.1;
     const y = 0.52 + rand() * 0.1;
-    bush(b, rand() > 0.86 ? 'flower' : 'hedge', along ? x0 + u : (x0 + x1) / 2 + off, y, along ? (z0 + z1) / 2 + off : z0 + u, [r, r * 0.95, r], seed + Math.round(u * 100), 12);
+    bush(b, rand() > 0.86 ? 'flower' : 'hedge', along ? x0 + u : (x0 + x1) / 2 + off, y, along ? (z0 + z1) / 2 + off : z0 + u, [r, r * 0.95, r], seed + Math.round(u * 100), 22);
   }
 }
 
@@ -390,6 +390,7 @@ export const furnishPlan: Furnish = ({ b, c, root, mats, scene, lights }) => {
   const H = scene.ceiling;
   const p = scene.palette ?? DEFAULT;
   const items = scene.items ?? [];
+  let grown = 0;
   items.forEach((it, i) => {
     const k = at(b, it.x, it.z, it.ry);
     const ctx: Ctx = { b, c, p, H, seed: 31 + i * 17 };
@@ -473,7 +474,7 @@ export const furnishPlan: Furnish = ({ b, c, root, mats, scene, lights }) => {
       case 'wc': wc(at(b, it.x - Math.sin(it.ry) * (it.d / 2), it.z - Math.cos(it.ry) * (it.d / 2), it.ry)); break;
       case 'washer': washer(k, it, ctx); break;
       case 'frontdoor': frontDoor(k, it); break;
-      case 'plant': plant(b, scene, i % 2 ? 'potWhite' : 'potDark', it.x, it.z, it.h ?? 1.3, ctx.seed); break;
+      case 'plant': plant(b, scene, i % 2 ? 'potWhite' : 'potDark', it.x, it.z, it.h ?? 1.3, ctx.seed, scene.id.length + grown++); break;
       case 'olive': olive(b, it.x, it.z, 0.72, ctx.seed); break;
       case 'lamp': floorLamp(at(b, 0, 0), it.x, it.z); lights.push({ p: [it.x, 1.6, it.z], intensity: 1.2, distance: 4 }); break;
       case 'bistro': bistro(k, it, ctx); break;

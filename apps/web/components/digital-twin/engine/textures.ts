@@ -450,3 +450,106 @@ export function artTexture(seed: number) {
   g.globalAlpha = 1;
   return texture(c);
 }
+
+// ─── Leaves ──────────────────────────────────────────────────────────────
+
+export type LeafKind = 'fig' | 'monstera' | 'paddle' | 'sword';
+
+/** How wide a leaf is along its length (0 at the stalk, 1 at the tip), as a share of the sheet's half width. */
+const OUTLINE: Record<LeafKind, readonly (readonly [at: number, half: number])[]> = {
+  fig: [[0, 0.05], [0.04, 0.3], [0.16, 0.56], [0.36, 0.6], [0.6, 0.86], [0.8, 0.95], [0.92, 0.74], [1, 0]],
+  monstera: [[0, 0.32], [0.05, 0.66], [0.16, 0.92], [0.32, 0.97], [0.55, 0.84], [0.78, 0.5], [0.93, 0.17], [1, 0]],
+  paddle: [[0, 0.06], [0.06, 0.46], [0.2, 0.84], [0.45, 0.96], [0.7, 0.84], [0.9, 0.42], [1, 0]],
+  sword: [[0, 0.62], [0.25, 0.86], [0.6, 0.95], [0.85, 0.66], [0.96, 0.22], [1, 0]],
+};
+
+/**
+ * One leaf seen flat. `map` is its colour, carried past its edge so no dark
+ * line shows there; `cut` holds the height of its surface in red, for the
+ * veins, and its outline in green.
+ */
+export function leafTexture(kind: LeafKind): { map: THREE.Texture; cut: THREE.Texture } {
+  const [w, h] = kind === 'sword' ? [128, 1024] : kind === 'paddle' ? [384, 768] : [512, 512];
+  const a = canvas(w, h);
+  const b = canvas(w, h);
+  const color = a.g.createImageData(w, h);
+  const cut = b.g.createImageData(w, h);
+  const outline = OUTLINE[kind];
+  const clamp = (n: number) => Math.min(1, Math.max(0, n));
+  const step = (n: number, lo: number, hi: number) => {
+    const t = clamp((n - lo) / (hi - lo));
+    return t * t * (3 - 2 * t);
+  };
+  for (let y = 0; y < h; y++) {
+    const t = 1 - (y + 0.5) / h;
+    let k = 1;
+    while (k < outline.length - 1 && outline[k]![0] < t) k++;
+    const [t0, w0] = outline[k - 1]!;
+    const [t1, w1] = outline[k]!;
+    const half = Math.max(0.001, w0 + (w1 - w0) * step(t, t0, t1));
+    for (let x = 0; x < w; x++) {
+      const s = ((x + 0.5) / w) * 2 - 1;
+      const side = Math.abs(s);
+      const out = side / half;
+      const speck = noise((x / w) * 5, (y / h) * 5 + 3, 5, 4);
+      let edge = (half - side) * w * 0.5;
+      let rib = 0;
+      let rgb: [number, number, number];
+      if (kind === 'sword') {
+        // Dark, broken bands across a grey-green blade, with a yellow margin.
+        const band = noise((x / w) * 2, (y / h) * 34, 34, 3) + Math.sin(t * 95 + speck * 7) * 0.16;
+        const m = step(band, 0.4, 0.62);
+        const margin = step(out, 0.76, 0.86);
+        rgb = [mix(mix(44, 118, m), 206, margin), mix(mix(74, 142, m), 192, margin), mix(mix(42, 96, m), 96, margin)];
+        rib = 0.4 + 0.1 * Math.sin(s * 30);
+      } else {
+        const lean = kind === 'paddle' ? 0.1 : kind === 'fig' ? 0.2 : 0.3;
+        const rows = kind === 'paddle' ? 40 : kind === 'fig' ? 9 : 7.5;
+        // Side veins sweep up and out from the midrib, bowing toward the tip; the two halves are offset.
+        const along = (t - side * lean - side * side * 0.1 + (s > 0 ? 0.4 / rows : 0)) * rows;
+        const f = Math.abs(along - Math.floor(along) - 0.5);
+        const mid = 1 - step(side, 0.006, kind === 'paddle' ? 0.05 : 0.034 * (1.3 - t));
+        const thin = kind === 'paddle' ? 0.2 : 0.055;
+        const vein = (1 - step(f, 0.012, thin)) * (1 - out * 0.55) * (kind === 'paddle' ? 0.32 : 1);
+        const net = noise((x / w) * 34, (y / h) * 34, 34, 2);
+        rib = Math.max(mid, vein * 0.75);
+        const deep: [number, number, number] = kind === 'fig' ? [44, 84, 32] : kind === 'monstera' ? [24, 68, 32] : [52, 94, 44];
+        const fresh: [number, number, number] = kind === 'fig' ? [92, 138, 56] : kind === 'monstera' ? [56, 112, 50] : [98, 142, 70];
+        const pale: [number, number, number] = kind === 'monstera' ? [112, 152, 82] : [166, 186, 112];
+        const lit = clamp(0.12 + speck * 0.55 + (net - 0.5) * 0.24 + step(f, 0.1, 0.4) * 0.14);
+        const r = clamp(rib * (kind === 'paddle' ? 0.8 : 0.72));
+        rgb = [0, 1, 2].map((i) => mix(mix(deep[i]!, fresh[i]!, lit), pale[i]!, r)) as [number, number, number];
+        // The margin is a touch lighter, where the blade is thin.
+        const rim = step(out, 0.93, 1) * 0.25;
+        rgb = rgb.map((c, i) => mix(c, pale[i]!, rim)) as [number, number, number];
+        if (kind === 'monstera') {
+          // Split between the veins from the edge inward, and pierced near the midrib.
+          const from = 0.46 + noise(Math.floor(along) * 0.37 + (s > 0 ? 5 : 1), 0.5, 8, 1) * 0.14;
+          const gap = Math.max(0, out - from) * 0.42;
+          // `f` is 0 between two veins' midpoints; veins sit where it is 0, so the cut runs where it is 0.5.
+          if (t > 0.1 && t < 0.9 && out > from) edge = Math.min(edge, ((0.5 - f - Math.min(0.15, gap)) / rows) * h);
+          const hole = Math.hypot((0.5 - f) / 0.17, (out - 0.27) / 0.1);
+          if (t > 0.16 && t < 0.72 && Math.floor(along) % 2 === 0) edge = Math.min(edge, (hole - 1) * 7);
+        }
+        // The cord the blade hangs by.
+        if (t < 0.96) edge = Math.max(edge, (0.018 - side) * w * 0.5);
+      }
+      const i = (y * w + x) * 4;
+      color.data[i] = rgb[0];
+      color.data[i + 1] = rgb[1];
+      color.data[i + 2] = rgb[2];
+      color.data[i + 3] = 255;
+      cut.data[i] = 128 + rib * 90 + (speck - 0.5) * 40;
+      cut.data[i + 1] = clamp(0.5 + edge * 0.5) * 255;
+      cut.data[i + 2] = 0;
+      cut.data[i + 3] = 255;
+    }
+  }
+  a.g.putImageData(color, 0, 0);
+  b.g.putImageData(cut, 0, 0);
+  const map = texture(a.c);
+  const outlineMap = texture(b.c);
+  outlineMap.colorSpace = THREE.NoColorSpace;
+  for (const t of [map, outlineMap]) t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return { map, cut: outlineMap };
+}
