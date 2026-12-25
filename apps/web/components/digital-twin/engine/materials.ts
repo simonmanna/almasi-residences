@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as T from './textures';
+import { lampLit, lampUniforms } from './lamplight';
 import { roomMaterial } from './rooms';
 
 type Glow = 'interior' | 'lamp' | 'pool' | 'sign' | 'garden';
@@ -25,6 +26,8 @@ export class Materials {
   private anisotropy: number;
   private finish: T.Timber = 'oak';
   private timbers = new Map<string, THREE.Texture>();
+  /** The lamplight of the home the visitor is in. */
+  readonly lamps = lampUniforms();
 
   /** Settles once every photograph has arrived, or failed to. */
   readonly ready: Promise<unknown>;
@@ -246,6 +249,19 @@ export class Materials {
     return m;
   }
 
+  /** The same material for use inside a home, where lamplight comes from the home's own grid. */
+  home(key: string): THREE.Material {
+    const k = `home:${key}`;
+    let m = this.cache.get(k);
+    if (!m) this.cache.set(k, (m = this.homely(this.create(key))));
+    return m;
+  }
+
+  /** Lights a material made elsewhere by the home's lamps. */
+  homely<M extends THREE.Material>(m: M): M {
+    return lampLit(m, this.lamps);
+  }
+
   /** A clone owned by one building level so it can fade independently. */
   forLevel(key: string, level: number): THREE.Material {
     const k = `${key}@${level}`;
@@ -325,14 +341,15 @@ export class Materials {
     this.finish = finish;
     const floor = this.cache.get('floorWood') as THREE.MeshStandardMaterial | undefined;
     if (floor) floor.map = this.timber(finish);
-    (this.get('veneer') as THREE.MeshStandardMaterial).map = this.timber(finish === 'oak' || finish === 'chevron' ? 'veneer:walnut' : 'veneer:oak');
+    const joinery = this.timber(finish === 'oak' || finish === 'chevron' ? 'veneer:walnut' : 'veneer:oak');
+    for (const m of [this.get('veneer'), this.home('veneer')]) (m as THREE.MeshStandardMaterial).map = joinery;
   }
 
   /** The residence floor, whose timber the visitor can switch. */
   floorWood() {
     let m = this.cache.get('floorWood');
     if (!m) {
-      m = new THREE.MeshStandardMaterial({ color: '#FFFFFF', map: this.timber(this.finish), roughness: 0.42, envMapIntensity: 0.9 });
+      m = this.homely(new THREE.MeshStandardMaterial({ color: '#FFFFFF', map: this.timber(this.finish), roughness: 0.42, envMapIntensity: 0.9 }));
       this.cache.set('floorWood', m);
     }
     return m;

@@ -197,7 +197,7 @@ export function curtain(b: Bucket, mats: Materials, root: THREE.Group, x: number
   const p = g.attributes.position!;
   for (let i = 0; i < p.count; i++) p.setZ(i, Math.sin((p.getX(i) / w) * Math.PI * 10) * 0.045);
   g.computeVertexNormals();
-  const m = new THREE.Mesh(g, mats.get('curtain'));
+  const m = new THREE.Mesh(g, mats.home('curtain'));
   m.position.set(x, (H - 0.14) / 2 + 0.02, z);
   m.rotation.y = ry;
   root.add(m);
@@ -209,8 +209,8 @@ export function curtain(b: Bucket, mats: Materials, root: THREE.Group, x: number
 
 export function art(root: THREE.Group, mats: Materials, p: V3, w: number, h: number, ry: number, seed: number) {
   const t = artTexture(seed);
-  const m = mats.own(new THREE.MeshStandardMaterial({ map: t, roughness: 0.85 }), t);
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.07, h + 0.07, 0.045), mats.get('bronze'));
+  const m = mats.own(mats.homely(new THREE.MeshStandardMaterial({ map: t, roughness: 0.85 })), t);
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.07, h + 0.07, 0.045), mats.home('bronze'));
   const canvas = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
   canvas.position.z = 0.024;
   frame.add(canvas);
@@ -747,7 +747,7 @@ export const furnishPenthouse: Furnish = ({ b, c, root, mats, scene, lights }) =
     { p: [1.9, 2.5, -5.2], intensity: 4, distance: 7 },
     { p: [6, 2.5, -3.2], intensity: 2.5, distance: 4 },
     { p: [-4, 2.7, 7.2], intensity: 4, distance: 9 },
-    { p: [-5.5, 0.9, 8.7], intensity: 3, distance: 6, color: '#7FDDEB' },
+    { p: [-5.5, 0.9, 8.7], intensity: 3, distance: 6 },
     { p: [-11.6, 2.6, -3], intensity: 3, distance: 8 },
   );
 };

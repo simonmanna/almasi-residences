@@ -92,6 +92,31 @@ function nearest(g: Grid, x: number, z: number): number {
   return -1;
 }
 
+const reachCache = new WeakMap<TourScene, Uint8Array>();
+/** Can this spot be walked to from the rest of the home? Behind a sofa there may be room to stand and no way in. */
+export function reachable(scene: TourScene, x: number, z: number): boolean {
+  const g = gridOf(scene);
+  let seen = reachCache.get(scene);
+  if (!seen) {
+    seen = new Uint8Array(g.w * g.h);
+    const start = scene.rooms.find((r) => r.id === scene.startRoom)!.position;
+    const open = [nearest(g, start[0], start[2])];
+    seen[open[0]!] = 1;
+    while (open.length) {
+      const k = open.pop()!;
+      const i = k % g.w;
+      for (const m of [i > 0 ? k - 1 : -1, i < g.w - 1 ? k + 1 : -1, k - g.w, k + g.w]) {
+        if (m < 0 || m >= seen.length || seen[m] || !g.cost[m]) continue;
+        seen[m] = 1;
+        open.push(m);
+      }
+    }
+    reachCache.set(scene, seen);
+  }
+  const k = Math.round((z - g.z0) / CELL) * g.w + Math.round((x - g.x0) / CELL);
+  return seen[k] === 1;
+}
+
 /** Waypoints from one point to another through the doors, or null when there is no way. */
 export function findPath(scene: TourScene, from: PlanPoint, to: PlanPoint): PlanPoint[] | null {
   const g = gridOf(scene);

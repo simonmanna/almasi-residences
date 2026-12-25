@@ -19,15 +19,20 @@ import {
   type FinishId,
   type InteriorMode,
   type Place,
+  type PlanPoint,
   type RoomId,
   type Shot,
   type TourScene,
 } from '../../../lib/digital-twin';
+import { Walk, aimAt, sightsIn, type Gaze } from '../../../lib/tour-walk';
+import { findPath } from '../../../lib/tour-nav';
 import { AccumulatePass } from './accumulate';
 import { Atmosphere } from './atmosphere';
 import { BUILDING_LEVELS, Building, type UnitRef } from './building';
 import { Landscape } from './landscape';
+import { LiveView } from './live';
 import { Materials } from './materials';
+import { Outlook } from './outlook';
 import { ResidenceInterior } from './residence';
 
 export type Quality = 'high' | 'lite';
@@ -47,6 +52,8 @@ export interface EngineCallbacks {
   interacted: () => void;
   /** The guided tour's progress, or null when it ends. */
   guide: (at: { step: number; of: number } | null) => void;
+  /** The room the visitor is on the way to, or null once there. */
+  heading: (room: RoomId | null) => void;
 }
 
 type Ctl =
@@ -58,7 +65,6 @@ interface Flight {
   fromTarget: THREE.Vector3;
   toPos: THREE.Vector3;
   toTarget: THREE.Vector3;
-  path: THREE.CatmullRomCurve3 | null;
   t: number;
   duration: number;
   arc: number;
@@ -79,8 +85,8 @@ const GOLD = new THREE.Color('#F0C987');
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const v3 = (p: readonly number[]) => new THREE.Vector3(p[0], p[1], p[2]);
-/** Seconds the guided tour stands in each room. */
-const DWELL = 4.5;
+/** Seconds the guided tour stands in each room, once it has been looked over. */
+const DWELL = 1.6;
 /** A camera at rest indoors for this long, in milliseconds, is redrawn once in full resolution. */
 const SETTLE = 320;
 /** Samples in a still of the building, the first of them it is shown from, and how often it is shown after that. */
@@ -116,6 +122,18 @@ export class TwinEngine {
   private disposed = false;
   private ctl: Ctl;
   private flight: Flight | null = null;
+  /** The visitor on foot, and where they are bound. */
+  private walk: { step: Walk; room: RoomId | null } | null = null;
+  /** A drag while walking turns the head; let go, and it comes back to the way ahead. */
+  private aside = { yaw: 0, pitch: 0 };
+  private live = new LiveView();
+  /** One pixel, for drawings made only for their shadows. */
+  private dark = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+  /** Scene pixels per screen pixel while moving indoors; follows what the device can do. */
+  private walkRatio = 1;
+  private outlook: Outlook;
+  /** The spot on the floor under the pointer, where a click would lead. */
+  private mark: THREE.Vector3 | null = null;
   private lookAt = new THREE.Vector3();
   private units: EngineUnit[] = [];
   private hovered: string | null = null;
@@ -203,6 +221,8 @@ export class TwinEngine {
     this.building = new Building(this.mats);
     this.landscape = new Landscape(this.mats);
     this.residence = new ResidenceInterior(this.mats, this.tour);
+    this.outlook = new Outlook(this.quality === 'high' ? 1536 : 1280);
+    this.walkRatio = this.quality === 'high' ? 1.25 : 1;
     this.camera.position.set(-150, 95, 190);
     this.lookAt.set(0, 8, 0);
     this.camera.lookAt(this.lookAt);
@@ -225,6 +245,7 @@ export class TwinEngine {
     const photographs = Promise.race([Promise.all([this.mats.ready, this.atmosphere.ready]), new Promise((r) => setTimeout(r, 8000))]);
     void this.atmosphere.ready.then(() => !this.disposed && this.atmosphere.refreshEnv());
     void this.mats.ready.then(() => this.stir());
+    void Promise.all([this.mats.ready, this.atmosphere.ready]).then(() => this.outlook.stale());
     await step(18, 'Loading architecture', () => this.building.build());
     await step(42, 'Planting the gardens', () => this.landscape.build(this.quality));
     await step(64, 'Furnishing the residence', async () => {
@@ -232,7 +253,7 @@ export class TwinEngine {
       this.roofDeck(this.residence);
     });
     await step(80, 'Preparing light', () => {
-      this.scene.add(this.atmosphere.group, this.landscape.near, this.landscape.far, this.building.root, this.residence.root);
+      this.scene.add(this.atmosphere.group, this.landscape.near, this.landscape.far, this.building.root, this.residence.root, this.outlook.mesh);
       for (const [x, z] of [[-10, 31], [-1, 34], [8, 31]] as const) {
         const s = new THREE.SpotLight('#FFC58A', 0, 70, 0.55, 0.9, 1.4);
         s.position.set(x, 1, z);
@@ -249,6 +270,7 @@ export class TwinEngine {
         this.washes.push(l);
       }
       this.residence.root.position.copy(this.origin);
+      this.residence.light(this.origin);
       this.residence.root.visible = false;
       this.setupComposer();
       this.resize();
@@ -272,7 +294,9 @@ export class TwinEngine {
   private warmHome() {
     if (this.warmed || this.disposed || !this.composer) return;
     this.warmed = true;
-    void this.prepare(true).then(() => this.loaded());
+    void this.prepare(true)
+      .then(() => this.rehearse())
+      .then(() => this.loaded());
   }
 
   private setupComposer() {
@@ -319,7 +343,8 @@ export class TwinEngine {
     if (!this.interior) this.camera.fov = this.lens = this.fov;
     this.stir();
     this.camera.updateProjectionMatrix();
-    if (this.composer) {
+    if (this.interior) this.sizeLive();
+    else if (this.composer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
       this.composer.setSize(w, h);
     }
@@ -343,6 +368,7 @@ export class TwinEngine {
   setEnvironment(env: Environment) {
     this.env = env;
     this.atmosphere.set(env);
+    this.outlook.stale();
     // The light takes a few seconds to turn.
     this.stir(6000);
   }
@@ -445,11 +471,15 @@ export class TwinEngine {
       this.residence = next;
       this.roofDeck(next);
       next.root.position.copy(this.origin);
+      next.light(this.origin);
       this.scene.add(next.root);
       old.dispose();
       // A different lamp count changes every lit shader: compile now, not on the first frame inside.
       next.root.visible = false;
-      if (this.composer) await this.prepare(true);
+      if (this.composer) {
+        await this.prepare(true);
+        await this.rehearse();
+      }
     };
     this.interiorReady = this.interiorReady.then(run, run);
     return this.interiorReady;
@@ -465,11 +495,47 @@ export class TwinEngine {
     const was = root.visible;
     const target = this.renderer.getRenderTarget();
     root.visible = home;
-    this.renderer.setRenderTarget(this.composer.renderTarget1);
+    this.lightWashes(!home);
+    this.renderer.setRenderTarget(home ? this.live.surface : this.composer.renderTarget1);
     const done = this.renderer.compileAsync(this.scene, this.camera);
     this.renderer.setRenderTarget(target);
     root.visible = was;
+    this.lightWashes(!was);
     return done;
+  }
+
+  /**
+   * Hands the home's pictures to the graphics card a few at a time, then draws it
+   * once out of sight, so stepping inside does not wait for either.
+   */
+  private async rehearse() {
+    const home = this.residence;
+    const maps = new Set<THREE.Texture>();
+    home.root.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+      for (const t of [m?.map, m?.normalMap]) if (t?.image) maps.add(t);
+    });
+    for (const t of maps) {
+      if (this.disposed || home !== this.residence) return;
+      this.renderer.initTexture(t);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    if (this.disposed || this.interior || home !== this.residence) return;
+    const eye = this.camera.clone();
+    eye.position.copy(this.toWorld(this.tour.entry.position));
+    eye.lookAt(this.toWorld(this.tour.entry.target));
+    eye.updateMatrixWorld();
+    home.root.visible = true;
+    this.lightWashes(false);
+    this.castShadows(eye);
+    home.root.visible = false;
+    this.lightWashes(true);
+    this.shadowsDue = true;
+  }
+
+  /** The street's washes are no use indoors, and every lit surface would pay for them. */
+  private lightWashes(on: boolean) {
+    for (const w of this.washes) w.visible = on;
   }
 
   /** A point in the residence's frame, in the world. */
@@ -517,9 +583,15 @@ export class TwinEngine {
         this.room = e.room;
         if (this.mode === 'dollhouse') this.mode = 'tour';
         this.residence.ceiling.visible = true;
+        // Under the fade, the view from the windows is taken in.
+        this.atmosphere.update(0, this.scene, true);
+        this.updateLevels(0);
+        while (!this.look());
+        // The first steps follow at once: no still in between.
+        this.stir(1500);
         this.cb.fade(false);
         window.setTimeout(() => {
-          if (!this.disposed && this.interior) this.goToRoom(room, this.reducedMotion ? 0.01 : 4.2);
+          if (!this.disposed && this.interior) this.goToRoom(room);
         }, this.reducedMotion ? 0 : 450);
       }, this.reducedMotion ? 50 : 520);
     };
@@ -549,43 +621,67 @@ export class TwinEngine {
     }, this.reducedMotion ? 50 : 480);
   }
 
-  goToRoom(id: RoomId, duration?: number) {
+  goToRoom(id: RoomId) {
     if (!this.interior) {
       this.enterResidence(id);
       return;
     }
+    const r = roomById(this.tour, id);
+    const position = this.toWorld(r.position);
+    const target = this.toWorld(r.target);
+    const fromAbove = this.mode === 'dollhouse' || this.ctl.kind !== 'look' || !!this.flight;
     if (this.mode === 'dollhouse') {
       this.mode = 'tour';
       this.residence.ceiling.visible = true;
     }
-    const from = this.toLocal(this.camera.position);
-    const wasDoll = from.y > 4;
-    const fromRoom = roomAt(this.tour, from.x, from.z) ?? this.room;
-    const r = roomById(this.tour, id);
-    const pts: THREE.Vector3[] = [from.clone().setY(EYE)];
-    for (const [x, z] of wayTo(this.tour, [from.x, from.z], fromRoom, id)) pts.push(new THREE.Vector3(x, EYE, z));
-    pts.push(v3(r.position));
-    const path = pts.map((p) => this.toWorld(p.toArray()));
-    const len = path.reduce((s, p, i) => (i ? s + p.distanceTo(path[i - 1]!) : 0), 0);
     this.room = id;
-    this.flight = {
-      fromPos: this.camera.position.clone(),
-      fromTarget: this.lookAt.clone(),
-      toPos: this.toWorld(r.position),
-      toTarget: this.toWorld(r.target),
-      path: wasDoll || path.length < 3 ? null : new THREE.CatmullRomCurve3(path, false, 'centripetal'),
-      t: 0,
-      duration: this.reducedMotion ? 0.01 : duration ?? clamp(len / 2.6, 1.2, 4.2),
-      arc: 0,
-      then: this.lookFrom(this.toWorld(r.position), this.toWorld(r.target)),
-    };
-    this.lens = this.roomLens(id);
+    if (fromAbove || this.reducedMotion) {
+      this.fly({ position: position.toArray() as Shot['position'], target: target.toArray() as Shot['target'] }, 1.8, 'look', { arc: 0 });
+      this.lens = this.roomLens(id);
+      return;
+    }
+    const d = v3(r.target).sub(v3(r.position)).normalize();
+    const view = { yaw: Math.atan2(d.x, d.z), pitch: Math.asin(clamp(d.y, -1, 1)) };
+    const stand: PlanPoint = [r.position[0], r.position[2]];
+    this.setOff(stand, view, sightsIn(this.tour, id, stand, view), id);
+  }
+
+  /** Walks from here to a spot in the home, through its doors. */
+  private setOff(to: PlanPoint, view: Gaze, looks: Gaze[], room: RoomId | null) {
+    const from = this.toLocal(this.camera.position);
+    const here: PlanPoint = this.walk ? [this.walk.step.x, this.walk.step.z] : [from.x, from.z];
+    const way = Math.hypot(to[0] - here[0], to[1] - here[1]) < 0.3 ? [] : findPath(this.tour, here, to)?.slice(1, -1) ?? wayTo(this.tour, here, roomAt(this.tour, ...here) ?? this.room, room ?? this.room);
+    const d = this.lookAt.clone().sub(this.camera.position).normalize();
+    const start: Gaze & { speed?: number } = { yaw: Math.atan2(d.x, d.z), pitch: Math.asin(clamp(d.y, -1, 1)) };
+    const step = new Walk(this.tour, [here, ...way, to], start, view, looks);
+    // A change of mind mid-step keeps the pace it had, as far as the new way goes the same way.
+    if (this.walk) step.speed = this.walk.step.speed * Math.max(0, Math.cos(step.direction - this.walk.step.direction));
+    this.aside.yaw = this.aside.pitch = 0;
+    this.flight = null;
+    this.walk = { step, room };
+    this.cb.heading(room);
+  }
+
+  /** Stops where the visitor stands, looking where they look. */
+  private halt() {
+    if (!this.walk) return;
+    this.ctl = this.lookFrom(this.camera.position, this.lookAt);
+    (this.ctl as Extract<Ctl, { kind: 'look' }>).pos.y = this.origin.y + EYE;
+    this.walk = null;
+    this.aside.yaw = this.aside.pitch = 0;
+    this.cb.heading(null);
   }
 
   setMode(mode: InteriorMode, fly = true) {
     const wasDoll = this.mode === 'dollhouse';
     this.mode = mode;
     if (!this.interior) return;
+    this.shadowsDue = true;
+    // Walk mode takes over from wherever the visitor has got to.
+    if (this.walk) {
+      this.halt();
+      if (mode !== 'dollhouse') return;
+    }
     if (mode === 'dollhouse') this.residence.ceiling.visible = false;
     else if (!wasDoll || !fly) this.residence.ceiling.visible = true;
     this.lens = mode === 'dollhouse' ? this.fov : this.roomLens(this.room);
@@ -660,6 +756,7 @@ export class TwinEngine {
 
   /** Virtual joystick: x strafes, y walks. */
   move(x: number, y: number) {
+    if (x || y) this.halt();
     this.stick.set(x, y);
     if (x || y) this.touch();
   }
@@ -711,6 +808,8 @@ export class TwinEngine {
       toPos.add(opts.offset);
       toTarget.add(opts.offset);
     }
+    this.walk = null;
+    this.cb.heading(null);
     const then = kind === 'orbit' ? this.orbitFrom(toPos, toTarget, { auto: opts.auto ?? 0 }) : this.lookFrom(toPos, toTarget);
     const dist = this.camera.position.distanceTo(toPos);
     this.flight = {
@@ -718,7 +817,6 @@ export class TwinEngine {
       fromTarget: this.lookAt.clone(),
       toPos,
       toTarget,
-      path: null,
       t: 0,
       duration: this.reducedMotion ? 0.01 : duration,
       arc: opts.arc ?? Math.min(18, dist * 0.18),
@@ -736,6 +834,8 @@ export class TwinEngine {
     auto: number,
     limits: { minR?: number; maxR?: number; maxPhi?: number } = {},
   ) {
+    this.walk = null;
+    this.cb.heading(null);
     const s = Math.sin(phi);
     const pos = new THREE.Vector3(target.x + radius * s * Math.sin(theta), target.y + radius * Math.cos(phi), target.z + radius * s * Math.cos(theta));
     const then = this.orbitFrom(pos, target, { auto, ...limits });
@@ -744,7 +844,6 @@ export class TwinEngine {
       fromTarget: this.lookAt.clone(),
       toPos: pos,
       toTarget: target.clone(),
-      path: null,
       t: 0,
       duration: this.reducedMotion ? 0.01 : duration,
       arc: Math.min(10, this.camera.position.distanceTo(pos) * 0.12),
@@ -766,23 +865,47 @@ export class TwinEngine {
     this.lastInteract = performance.now();
   }
 
+  /** One frame of a walk: the feet from the path, the head from the walk and the visitor's own drag. */
+  private stride(dt: number) {
+    const { step, room } = this.walk!;
+    step.step(dt);
+    const held = this.pointer.down && this.pointer.moved > 6;
+    if (!held) {
+      const k = Math.exp(-dt * 1.3);
+      this.aside.yaw *= k;
+      this.aside.pitch *= k;
+    }
+    const yaw = step.yaw + this.aside.yaw;
+    const pitch = clamp(step.pitch + this.aside.pitch, -0.9, 0.7);
+    const feet = this.toWorld([step.x, EYE + step.rise, step.z]);
+    feet.x += Math.cos(step.yaw) * step.sway;
+    feet.z -= Math.sin(step.yaw) * step.sway;
+    // A last softening, so no corner of the path is felt.
+    this.camera.position.lerp(feet, 1 - Math.exp(-dt * 9));
+    this.lookAt.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).add(this.camera.position);
+    this.camera.lookAt(this.lookAt);
+    // The lens belongs to the room it is seen in, not to the one ahead.
+    const here = roomAt(this.tour, step.x, step.z);
+    if (here) this.lens = this.roomLens(here);
+    if (step.phase !== 'walking') this.cb.heading(null);
+    if (step.phase === 'done') {
+      if (room) this.room = room;
+      this.halt();
+    }
+  }
+
   private updateCamera(dt: number) {
+    if (this.walk) {
+      this.stride(dt);
+      return;
+    }
     const f = this.flight;
     if (f) {
       f.t = Math.min(1, f.t + dt / f.duration);
       const k = ease(f.t);
-      const pos = f.path ? f.path.getPointAt(k) : f.fromPos.clone().lerp(f.toPos, k);
+      const pos = f.fromPos.clone().lerp(f.toPos, k);
       pos.y += Math.sin(k * Math.PI) * f.arc;
-      let target: THREE.Vector3;
-      if (f.path) {
-        const ahead = f.path.getPointAt(Math.min(1, k + 0.08));
-        const along = ahead.sub(pos).setY(0);
-        const look = along.lengthSq() > 1e-4 ? pos.clone().add(along.normalize().multiplyScalar(3)) : f.toTarget.clone();
-        look.y = pos.y - 0.1;
-        target = look.lerp(f.toTarget, THREE.MathUtils.smoothstep(k, 0.55, 1));
-      } else {
-        target = f.fromTarget.clone().lerp(f.toTarget, k);
-      }
+      const target = f.fromTarget.clone().lerp(f.toTarget, k);
       this.camera.position.copy(pos);
       this.lookAt.copy(target);
       this.camera.lookAt(target);
@@ -853,8 +976,12 @@ export class TwinEngine {
 
   private showInterior(on: boolean) {
     this.interior = on;
+    this.outlook.stale();
     this.residence.root.visible = on;
     this.building.unitRoot.visible = !on;
+    this.lightWashes(!on);
+    // From a room most of the sky is behind a wall: draw it last, where it still shows.
+    this.atmosphere.drawSkyLast(on);
     if (this.taken) this.liveLight();
     this.stir();
     this.shadowsDue = true;
@@ -862,6 +989,11 @@ export class TwinEngine {
     const center = on ? this.toWorld([(x0 + x1) / 2, 0, (z0 + z1) / 2]) : new THREE.Vector3();
     this.atmosphere.aimShadow(on ? 'interior' : 'exterior', center, on ? Math.max(x1 - x0, z1 - z0) * 0.72 : undefined);
     this.atmosphere.reaim();
+    this.still = false;
+    if (on) {
+      this.liveRatio = this.renderer.getPixelRatio();
+      this.sizeLive();
+    } else this.setResolution(false);
     this.lens = on ? this.roomLens(this.tour.entry.room) : this.fov;
     this.camera.fov = this.lens;
     this.camera.near = on ? 0.05 : 0.1;
@@ -873,6 +1005,9 @@ export class TwinEngine {
   private leaveInterior() {
     if (!this.interior) return;
     this.stopGuide();
+    this.walk = null;
+    this.mark = null;
+    this.cb.heading(null);
     this.showInterior(false);
     this.place = 'exterior';
     this.ctl = this.orbitFrom(this.camera.position.clone().add(new THREE.Vector3(0, 20, 40)), new THREE.Vector3(0, 8, 0));
@@ -930,7 +1065,7 @@ export class TwinEngine {
     if (!this.pointer.down) {
       if (e.target === this.renderer.domElement) {
         this.hoverNdc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
-      }
+      } else this.mark = null;
       return;
     }
     const prev = this.touches.get(e.pointerId);
@@ -951,7 +1086,12 @@ export class TwinEngine {
     this.pointer.moved += Math.abs(dx) + Math.abs(dy);
     if (this.flight) return;
     const c = this.ctl;
-    if (c.kind === 'orbit') {
+    if (this.walk) {
+      this.aside.yaw = clamp(this.aside.yaw + dx * 0.0042, -2.4, 2.4);
+      this.aside.pitch = clamp(this.aside.pitch + dy * 0.0036, -0.7, 0.7);
+      // Looking round for oneself ends the look round, not the walk.
+      if (this.walk.step.phase === 'looking' && this.pointer.moved > 6) this.halt();
+    } else if (c.kind === 'orbit') {
       c.theta -= dx * 0.005;
       c.phi = clamp(c.phi - dy * 0.004, c.minPhi, c.maxPhi);
       this.spin.lerp(new THREE.Vector2(-dx * 0.005, -dy * 0.004), 0.5);
@@ -976,6 +1116,7 @@ export class TwinEngine {
 
   private onLeave = () => {
     this.hoverNdc = null;
+    this.mark = null;
     if (this.hovered && !this.pointer.down) this.setHover(null);
   };
 
@@ -995,7 +1136,10 @@ export class TwinEngine {
         if (k === 'arrowright' || k === 'd') this.ctl.theta -= 0.2;
         if (k === 'arrowup' || k === 'w') this.ctl.phi = clamp(this.ctl.phi - 0.1, this.ctl.minPhi, this.ctl.maxPhi);
         if (k === 'arrowdown' || k === 's') this.ctl.phi = clamp(this.ctl.phi + 0.1, this.ctl.minPhi, this.ctl.maxPhi);
-      } else this.keys.add(k);
+      } else {
+        this.halt();
+        this.keys.add(k);
+      }
       if (document.activeElement === this.renderer.domElement) e.preventDefault();
       this.interrupt();
     }
@@ -1025,20 +1169,29 @@ export class TwinEngine {
         if (room) this.goToRoom(room);
         return;
       }
-      // Click-to-move, as in a Matterport tour.
-      const p = this.floorPoint(ndc);
-      if (p && canWalk(this.tour, p.x, p.z) && this.ctl.kind === 'look') {
-        const c = this.ctl;
-        const to = this.toWorld([p.x, EYE, p.z]);
-        const look = to.clone().add(new THREE.Vector3(Math.sin(c.yaw), Math.sin(c.pitch), Math.cos(c.yaw)));
-        this.fly({ position: to.toArray() as Shot['position'], target: look.toArray() as Shot['target'] }, 0.9, 'look', { arc: 0 });
-        const room = roomAt(this.tour, p.x, p.z);
-        if (room) this.room = room;
-      }
+      // Anywhere in the picture is somewhere to go: a spot on the floor, a sofa, the next room through a door.
+      const aim = this.aim(ndc);
+      if (!aim || this.flight || this.ctl.kind !== 'look') return;
+      const room = roomAt(this.tour, ...aim.to);
+      const from = this.toLocal(this.camera.position);
+      const elsewhere = room !== null && room !== roomAt(this.tour, from.x, from.z);
+      if (this.reducedMotion) {
+        const d = new THREE.Vector3(Math.sin(aim.gaze.yaw), Math.sin(aim.gaze.pitch), Math.cos(aim.gaze.yaw));
+        const to = this.toWorld([aim.to[0], EYE, aim.to[1]]);
+        this.fly({ position: to.toArray() as Shot['position'], target: to.clone().add(d).toArray() as Shot['target'] }, 0.01, 'look', { arc: 0 });
+      } else this.setOff(aim.to, aim.gaze, elsewhere ? sightsIn(this.tour, room, aim.to, aim.gaze) : [], elsewhere ? room : null);
+      if (room) this.room = room;
       return;
     }
     const id = this.pickUnit(ndc);
     this.cb.select(id);
+  }
+
+  /** Where a click at this point of the picture would lead. */
+  private aim(ndc: THREE.Vector2) {
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const { origin, direction } = this.raycaster.ray;
+    return aimAt(this.tour, this.toLocal(origin).toArray(), direction.toArray());
   }
 
   /** A point on the residence floor, in the residence's frame. */
@@ -1047,13 +1200,6 @@ export class TwinEngine {
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.origin.y);
     const hit = new THREE.Vector3();
     if (!this.raycaster.ray.intersectPlane(plane, hit)) return null;
-    // Walls stop the pick: the first solid thing along the ray must be at or past the floor.
-    const hits = this.raycaster.intersectObject(this.residence.root, true).filter((h) => (h.object as THREE.Mesh).isMesh && h.object.visible && h.object.parent?.visible !== false);
-    const first = hits.find((h) => {
-      const m = (h.object as THREE.Mesh).material as THREE.Material;
-      return !m.transparent;
-    });
-    if (first && first.distance < this.raycaster.ray.origin.distanceTo(hit) - 0.05 && first.point.y - this.origin.y > 0.3) return null;
     return this.toLocal(hit);
   }
 
@@ -1095,7 +1241,7 @@ export class TwinEngine {
       this.cine.t += dt;
       if (this.cine.t > CINEMATIC[this.cine.i]!.seconds) this.nextShot();
     }
-    if (this.guide && !this.flight) {
+    if (this.guide && !this.flight && !this.walk) {
       this.guide.t += dt;
       if (this.guide.t > DWELL) this.nextRoom();
     }
@@ -1120,7 +1266,12 @@ export class TwinEngine {
     this.bloom.threshold = this.interior ? 5 : 2.2;
     // The sunset sky through the glass is far brighter than any lamp; cap it so it glows, not glares.
     this.clamp.uniforms.ceiling!.value = this.interior ? 7 : 48;
-    if (this.hoverNdc && !this.interior && !this.flight) {
+    if (this.hoverNdc && this.interior) {
+      const aim = this.mode === 'dollhouse' || this.flight ? null : this.aim(this.hoverNdc);
+      this.mark = aim && !aim.turnOnly ? this.toWorld([aim.to[0], 0.01, aim.to[1]]) : null;
+      this.renderer.domElement.style.cursor = 'pointer';
+      if (!this.walk) this.hoverNdc = null;
+    } else if (this.hoverNdc && !this.interior && !this.flight) {
       this.setHover(this.pickUnit(this.hoverNdc));
       this.hoverNdc = null;
     }
@@ -1130,10 +1281,11 @@ export class TwinEngine {
     if (this.interior && this.poseClock > 0.12) {
       this.poseClock = 0;
       const p = this.toLocal(this.camera.position);
-      this.residence.focus(this.mode === 'dollhouse' ? this.toLocal(this.lookAt) : p);
       const d = this.lookAt.clone().sub(this.camera.position);
       if (this.mode === 'walk') this.room = roomAt(this.tour, p.x, p.z) ?? this.room;
-      this.cb.pose({ x: p.x, z: p.z, yaw: Math.atan2(d.x, d.z), room: this.room });
+      // On the way, the title names the room being walked through.
+      const room = this.walk ? roomAt(this.tour, p.x, p.z) ?? this.room : this.room;
+      this.cb.pose({ x: p.x, z: p.z, yaw: Math.atan2(d.x, d.z), room });
     }
   };
 
@@ -1157,7 +1309,7 @@ export class TwinEngine {
       this.stir();
     }
     // The show home's terrace has moving water; everything else indoors stands still.
-    const moving = this.flight || (this.interior && this.tour.placement === 'show' && roomById(this.tour, this.room).outdoor);
+    const moving = this.flight || this.walk || (this.interior && this.tour.placement === 'show' && roomById(this.tour, this.room).outdoor);
     const rest = !moving && performance.now() - this.stirred > SETTLE;
     if (rest && this.still) {
       if (!this.interior && this.taken < STILL.samples) this.develop(dt);
@@ -1169,12 +1321,70 @@ export class TwinEngine {
       this.setResolution(rest);
       this.shadowsDue = true;
     }
-    // Only a home's own rooms can move under its light; the building's shadows are drawn when they change.
-    this.renderer.shadowMap.needsUpdate = this.interior || this.shadowsDue;
+    // Nothing that throws a shadow moves on its own: they are drawn again only when something changed.
+    if (this.interior && this.shadowsDue) this.castShadows();
+    else this.renderer.shadowMap.needsUpdate = this.shadowsDue;
     this.shadowsDue = false;
     if (this.ao) this.ao.enabled = this.interior;
+    if (this.interior) {
+      const backdrop = this.backdrop();
+      this.outsideShown(!backdrop);
+      if (!rest) this.live.render(this.renderer, this.scene, this.camera, this.clamp.uniforms.ceiling!.value as number);
+      else this.composer.render(dt);
+      this.outsideShown(true);
+      return;
+    }
     this.reflect(!this.interior && (rest || this.quality === 'high'));
     this.composer.render(dt);
+  }
+
+  /** From a room the city is a backdrop, once it has been taken in; from above, and while the light turns, it is drawn. */
+  private backdrop() {
+    if (this.mode === 'dollhouse' || this.flight?.arc) return false;
+    if (!this.outlook.ready && !this.atmosphere.turning) this.look();
+    return this.outlook.ready;
+  }
+
+  /** Takes in one of six directions of the view from this home's windows. Returns true once it has them all. */
+  private look() {
+    if (this.outlook.ready) return true;
+    const [x0, z0, x1, z1] = this.tour.enclosed;
+    const home = this.residence.root.visible;
+    const above = this.building.levels.get(this.tour.level + 1);
+    const shown = above?.visible;
+    this.residence.root.visible = false;
+    if (above) above.visible = false;
+    this.renderer.shadowMap.needsUpdate = false;
+    const done = this.outlook.capture(this.renderer, this.scene, this.toWorld([(x0 + x1) / 2, EYE, (z0 + z1) / 2]));
+    this.residence.root.visible = home;
+    if (above) above.visible = shown!;
+    if (done) this.stir();
+    return done;
+  }
+
+  /** The world outside as it stands, or the backdrop in its place. The floor above stays: its balcony is overhead. */
+  private outsideShown(on: boolean) {
+    this.atmosphere.showSky(on);
+    this.landscape.near.visible = this.landscape.far.visible = on;
+    this.outlook.mesh.visible = !on;
+    for (const level of BUILDING_LEVELS) {
+      const g = this.building.levels.get(level);
+      if (!g || level === this.tour.level + 1) continue;
+      if (!on) {
+        g.userData.shown = g.visible;
+        g.visible = false;
+      } else if (g.userData.shown !== undefined) g.visible = g.userData.shown as boolean;
+      if (on) delete g.userData.shown;
+    }
+  }
+
+  /** The whole building throws its shadow into the home, seen or not. */
+  private castShadows(camera: THREE.Camera = this.camera) {
+    const target = this.renderer.getRenderTarget();
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.setRenderTarget(this.dark);
+    this.renderer.render(this.scene, camera);
+    this.renderer.setRenderTarget(target);
   }
 
   /** The street's reflection, or none. */
@@ -1220,7 +1430,11 @@ export class TwinEngine {
   private setResolution(sharp: boolean) {
     const w = Math.max(1, this.host.clientWidth);
     const h = Math.max(1, this.host.clientHeight);
-    if (sharp) this.liveRatio = this.renderer.getPixelRatio();
+    if (this.interior && !sharp) {
+      this.sizeLive();
+      return;
+    }
+    if (sharp && !this.interior) this.liveRatio = this.renderer.getPixelRatio();
     // Up to twice the screen's own pixels, within about nine million in all.
     // The building's still smooths itself over many samples, so it needs only the screen's own.
     const ratio = sharp && !this.interior ? Math.min(Math.max(1, window.devicePixelRatio), 2, Math.max(1, Math.sqrt(5e6 / (w * h)))) : sharp ? Math.max(this.liveRatio, Math.min(Math.max(1.5, window.devicePixelRatio * 1.25), 2, Math.sqrt(9e6 / (w * h)))) : this.liveRatio;
@@ -1233,6 +1447,16 @@ export class TwinEngine {
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(ratio);
     this.composer.setSize(w, h);
+  }
+
+  /** Indoors on the move: the screen at its own pixels, the scene at what the device can keep up with. */
+  private sizeLive() {
+    const w = Math.max(1, this.host.clientWidth);
+    const h = Math.max(1, this.host.clientHeight);
+    const screen = Math.min(window.devicePixelRatio, 1.5);
+    this.renderer.setPixelRatio(screen);
+    this.renderer.setSize(w, h, false);
+    this.live.setSize(w * this.walkRatio, h * this.walkRatio);
   }
 
   private occlusion(w: number, h: number) {
@@ -1301,7 +1525,11 @@ export class TwinEngine {
           // The show home opens to the sky; a residence keeps the floors and the roof above it overhead,
           // until the dollhouse lifts them off to look in from above.
           const above = this.tour.placement === 'plan' && this.mode !== 'dollhouse';
-          g.visible = level < this.tour.level || (above && level > this.tour.level);
+          const visible = level < this.tour.level || (above && level > this.tour.level);
+          if (g.visible !== visible) {
+            g.visible = visible;
+            this.shadowsDue = true;
+          }
         }
         this.mats.setLevelOpacity(level, 1);
       }
@@ -1384,7 +1612,7 @@ export class TwinEngine {
       return h ? v3(h.position) : null;
     }
     if (kind === 'room') {
-      if (!this.interior || this.flight) return null;
+      if (!this.interior || this.flight || this.walk) return null;
       if (this.mode !== 'dollhouse' && id === this.room) return null;
       const r = this.tour.rooms.find((x) => x.id === id);
       if (!r) return null;
@@ -1399,7 +1627,9 @@ export class TwinEngine {
     const h = this.renderer.domElement.clientHeight;
     this.occlusionClock++;
     const checkOcclusion = this.interior && this.mode !== 'dollhouse' && this.occlusionClock % 12 === 0;
+    this.placeMark(this.labels.get('mark:'), w, h);
     for (const [key, el] of this.labels) {
+      if (key === 'mark:') continue;
       const a = this.anchor(key);
       if (!a) {
         if (el.dataset.visible !== 'false') el.dataset.visible = 'false';
@@ -1429,6 +1659,23 @@ export class TwinEngine {
     }
   }
 
+  /** The ring on the floor under the pointer, flattened as the floor is seen. */
+  private placeMark(el: HTMLElement | undefined, w: number, h: number) {
+    if (!el) return;
+    const at = this.mark;
+    const to = at?.clone().sub(this.camera.position);
+    const p = at?.clone().project(this.camera);
+    if (!to || !p || p.z > 1 || this.pointer.down) {
+      el.dataset.visible = 'false';
+      return;
+    }
+    const d = to.length();
+    const size = ((h / 2 / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) * 0.6) / d;
+    el.style.width = el.style.height = `${size.toFixed(1)}px`;
+    el.style.transform = `translate3d(${((p.x * 0.5 + 0.5) * w).toFixed(1)}px, ${((-p.y * 0.5 + 0.5) * h).toFixed(1)}px, 0) translate(-50%, -50%) scaleY(${Math.max(0.12, -to.y / d).toFixed(3)})`;
+    el.dataset.visible = 'true';
+  }
+
   /**
    * Steps down gracefully on slower devices instead of stuttering: first the
    * ambient occlusion, then resolution, then shadow detail, then bloom.
@@ -1441,10 +1688,20 @@ export class TwinEngine {
       return;
     }
     this.frameTimes.push(dt);
-    if (this.frameTimes.length < 40) return;
+    if (this.frameTimes.length < (this.interior ? 24 : 40)) return;
     const sorted = [...this.frameTimes].sort((a, b) => a - b);
     const median = sorted[Math.floor(sorted.length / 2)]!;
     this.frameTimes = [];
+    if (this.interior) {
+      // A picture that stutters is worse than one a little softer; one that runs free can be sharper.
+      const next = clamp(this.walkRatio * (median > 1 / 27 ? 0.85 : median < 1 / 50 ? 1.12 : 1), 0.7, Math.min(2, window.devicePixelRatio * 1.25, 1.75));
+      if (Math.abs(next - this.walkRatio) > 0.02) {
+        this.walkRatio = next;
+        this.live.setSize(this.host.clientWidth * next, this.host.clientHeight * next);
+        this.warmup = 6;
+      }
+      return;
+    }
     if (median < 1 / 30) return;
     const ratio = this.renderer.getPixelRatio();
     if (this.ao) {
@@ -1489,6 +1746,9 @@ export class TwinEngine {
     this.atmosphere.dispose();
     this.landscape.dispose();
     this.still3d?.dispose();
+    this.live.dispose();
+    this.dark.dispose();
+    this.outlook.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
     el.remove();

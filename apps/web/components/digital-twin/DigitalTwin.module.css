@@ -1055,6 +1055,32 @@
   border-color: var(--accent);
 }
 
+/* Where a click on the floor would lead; the engine sizes it and lays it flat. */
+.floorMark {
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--ink) 88%, transparent);
+  background: radial-gradient(circle, transparent 52%, color-mix(in srgb, var(--accent) 34%, transparent));
+  box-shadow: 0 0 18px var(--glow);
+}
+.walking {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--dock) + 28px);
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 9px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--hair);
+  background: var(--glass);
+  backdrop-filter: blur(12px);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: captionIn 0.6s ease;
+}
+
 .unitPin {
   all: unset;
   position: absolute;
@@ -1632,6 +1658,13 @@
   .joystick {
     bottom: calc(var(--dock) + 66px);
   }
+  .walking {
+    bottom: calc(var(--dock) + 66px);
+  }
+  /* A finger has no hover: nothing to mark. */
+  .floorMark {
+    display: none;
+  }
   .detailsIntro {
     grid-template-columns: 1fr;
   }
@@ -1670,6 +1703,7 @@
   .card,
   .cardMedia img,
   .caption,
+  .walking,
   .floors,
   .dock,
   .stage[data-phase='ready'] .tools,

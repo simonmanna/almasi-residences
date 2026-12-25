@@ -147,6 +147,9 @@ sheet of the PDF, on its own level and in its own place in the building.
 | `lib/residence-plans.ts` | The ten homes (and the first-floor variant of G), in plan metres `u`, `v`; which volume opens onto which; each home's fabrics and timber |
 | `lib/residence-views.json` | Where the camera stands in each room. Generated: run `npx tsx scripts/bake-tour-views.ts` in `apps/web` after any change to a plan |
 | `lib/tour-nav.ts` | What a visitor can walk through, and the way from room to room through the doors |
+| `lib/tour-walk.ts` | How a visitor walks: pace, turning, glances, the look round on arrival, and where a click leads |
+| `engine/lamplight.ts` | The light of a home's lamps, measured once on a grid that its materials read |
+| `engine/outlook.ts`, `engine/live.ts` | The view from the windows as a backdrop, and the lean drawing path used on the move |
 | `engine/residence.ts` | Floors, walls, glazing, ceilings and balustrades of a home |
 | `engine/plan-interior.ts` | Its furniture, kitchens, bathrooms, curtains and lamps, one model per kind of `PlanItem` |
 
@@ -157,8 +160,17 @@ penthouse of the renders, not the plan of any residence; it opens only when no r
 PH-A's sheet also draws a staff suite entered from the common gallery. It has no door to the home, so the tour
 leaves it out.
 
-- **Guided tour** — walks through every room in turn, standing `DWELL` seconds in each; any touch takes over.
-- **Resolution** — while the camera moves the scene draws at the device's live resolution. At rest indoors it is
+- **Walking** — a click on the floor, a piece of furniture, a wall or through an open door walks the visitor there,
+  found through the doors, at 1.15 to 1.75 m a second. They turn before setting off, look to where the path opens,
+  glance at the furniture they pass and look a new room over on arrival. Dragging turns the head without stopping
+  the walk; another click changes its course; the walking keys take over. A ring on the floor shows where a click
+  leads. Reduced motion goes straight there.
+- **Guided tour** — walks through every room in turn, looks it over and stands `DWELL` seconds more; any touch takes over.
+- **Speed** — indoors the lamps are not real lights but one look-up in a grid (walls shade it), the city is drawn
+  once per home and hour into a cube, shadows are drawn only when something changes, and furniture is meshed by
+  room so what is behind the visitor is skipped. Add a lamp by pushing to `lights` as before.
+- **Resolution** — on the move `walkRatio` follows what the device can keep smooth (0.7 to 1.75 pixels per screen
+  pixel), sharpened. At rest indoors it is
   redrawn once at 1.5 to 2 pixels per screen pixel, with ambient occlusion on any device with a mouse, and held
   until something changes.
 - **Timber** — five floors (`floorTexture`), each with joinery in the tone that sets it off. A home opens in its

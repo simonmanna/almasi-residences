@@ -335,6 +335,20 @@ export class Atmosphere {
     if (refresh) this.refreshEnv();
   }
 
+  /** The hour is changing. */
+  get turning() {
+    return this.t < 1;
+  }
+
+  showSky(on: boolean) {
+    this.dome.visible = this.stars.visible = on;
+  }
+
+  /** The sky fills in behind everything already drawn, or is drawn first. */
+  drawSkyLast(on: boolean) {
+    this.dome.renderOrder = on ? 1 : -1;
+  }
+
   /** Re-aims the key light after the shadow frustum moves. */
   reaim() {
     this.apply(false);

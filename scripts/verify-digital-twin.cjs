@@ -90,13 +90,22 @@ fs.mkdirSync(OUT, { recursive: true });
       await page.waitForTimeout(6000);
       await page.screenshot({ path: `${OUT}/interior.png` });
       await page.getByRole('complementary', { name: 'Residence and rooms' }).getByRole('button', { name: /^Kitchen/ }).click();
+      // The visitor is walked there, and the page says so on the way.
+      await page.getByText(/^Walking to Kitchen/).waitFor({ timeout: 5000 });
+      await page.getByText(/^Walking to /).waitFor({ state: 'detached', timeout: 40000 });
+      await page.getByRole('heading', { level: 1, name: 'Kitchen' }).waitFor();
       // Once the camera rests, the picture is redrawn at a higher resolution than the live one.
       await page.waitForFunction(() => {
         const c = document.querySelector('canvas');
         return c.width / c.clientWidth >= 1.49;
       }, null, { timeout: 30000 });
+      // A click anywhere in the picture sets off again.
+      const still = await page.locator('canvas').screenshot();
+      await page.mouse.click(720, 640);
+      await page.waitForTimeout(3000);
+      assert.ok(!still.equals(await page.locator('canvas').screenshot()), 'a click on the floor leads nowhere');
       await dock.getByRole('button', { name: 'Guided tour', exact: true }).click();
-      await dock.getByRole('button', { name: /^Stop tour, 2 of/ }).waitFor({ timeout: 20000 });
+      await dock.getByRole('button', { name: /^Stop tour, 2 of/ }).waitFor({ timeout: 60000 });
       await dock.getByRole('button', { name: /^Stop tour/ }).click();
       await dock.getByRole('button', { name: 'Guided tour', exact: true }).waitFor();
       await dock.getByRole('button', { name: 'Walk', exact: true }).click();

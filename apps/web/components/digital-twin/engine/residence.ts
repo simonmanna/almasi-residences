@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import type { FacadeRun, TourScene } from '../../../lib/digital-twin';
+import { roomAt, type FacadeRun, type TourScene } from '../../../lib/digital-twin';
 import { roomRects } from '../../../lib/tour-nav';
 import { Bucket } from './geometry';
+import { lampTexture, measureLamps, placeLamps, type Lamp } from './lamplight';
 import type { Materials } from './materials';
 import { furnishPenthouse } from './penthouse';
 import { furnishPlan } from './plan-interior';
@@ -14,12 +15,10 @@ const UV: Record<string, number> = {
 };
 const NO_SHADOW = new Set(['clearGlass', 'balustrade', 'bulb', 'led', 'downlight', 'curtain', 'lampShade', 'fire', 'ceiling', 'globe', 'water', 'smoked', 'frosted']);
 
-export interface InteriorLight {
-  p: [number, number, number];
-  intensity: number;
-  distance: number;
-  color?: string;
-}
+export type InteriorLight = Lamp;
+/** Few triangles, much wall. */
+const BLOCKS = new Set(['wall', 'ceiling', 'veneer', 'slab', 'plaster']);
+const LAMP = '#FFC98F';
 
 /**
  * A furnished residence interior, built from a TourScene: floors, facade,
@@ -30,10 +29,8 @@ export class ResidenceInterior {
   readonly root = new THREE.Group();
   /** Lifted off in the dollhouse. */
   readonly ceiling = new THREE.Group();
-  readonly lights: THREE.PointLight[] = [];
-  private defs: InteriorLight[] = [];
-  private level = 1;
-  private focusKey = '';
+  private lamplight: THREE.Data3DTexture | null = null;
+  private depth = new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 
   constructor(
     private mats: Materials,
@@ -42,7 +39,7 @@ export class ResidenceInterior {
     this.root.name = `residence:${scene.id}`;
   }
 
-  private material = (k: string) => (k === 'floorWood' ? this.mats.floorWood() : this.mats.get(k));
+  private material = (k: string) => (k === 'floorWood' ? this.mats.floorWood() : this.mats.home(k));
 
   async build(quality: 'high' | 'lite') {
     if (this.scene.model) {
@@ -59,46 +56,45 @@ export class ResidenceInterior {
     const lights: InteriorLight[] = [];
     const furnish = this.scene.items ? furnishPlan : furnishPenthouse;
     furnish({ b, c, root: this.root, mats: this.mats, scene: this.scene, lights, quality });
+    // Furniture is kept room by room: whatever is behind the visitor is not drawn.
+    const zone = (x: number, z: number) => roomAt(this.scene, x, z) ?? '';
     b.build(this.root, this.material, {
+      zone,
       uvScale: (k) => UV[k] ?? null,
       shadows: (k) => ({ cast: !NO_SHADOW.has(k), receive: !NO_SHADOW.has(k) }),
     });
     c.build(this.ceiling, this.material, { uvScale: (k) => UV[k] ?? null, shadows: (k) => ({ cast: k === 'walnut' || k === 'plaster', receive: true }) });
     this.root.add(this.ceiling);
-    // A fixed pool of lamps (a changing light count would recompile every shader). On lite quality
-    // the pool is smaller and follows the visitor, taking the lamps of the nearest rooms.
-    this.defs = lights;
-    const n = Math.min(quality === 'high' ? 14 : 7, lights.length);
-    for (let i = 0; i < n; i++) {
-      const p = new THREE.PointLight('#FFC98F', 0, 1, 2);
-      this.root.add(p);
-      this.lights.push(p);
-    }
-    this.focus(new THREE.Vector3());
+    this.lamplight = lampTexture(measureLamps(this.scene, lights));
+    this.layDepth();
   }
 
-  /** Point the lamp pool at the lamps nearest `local` (the camera, in the scene frame). */
-  focus(local: THREE.Vector3) {
-    if (!this.defs.length) return;
-    const ranked =
-      this.lights.length >= this.defs.length
-        ? this.defs
-        : [...this.defs]
-            .map((d) => ({ d, k: (d.p[0] - local.x) ** 2 + (d.p[2] - local.z) ** 2 }))
-            .sort((a, b) => a.k - b.k)
-            .slice(0, this.lights.length)
-            .map((x) => x.d);
-    const key = ranked.map((d) => this.defs.indexOf(d)).join(',');
-    if (key === this.focusKey) return;
-    this.focusKey = key;
-    ranked.forEach((d, i) => {
-      const l = this.lights[i]!;
-      l.position.set(...d.p);
-      l.distance = d.distance;
-      l.color.set(d.color ?? '#FFC98F');
-      l.userData.base = d.intensity;
+  /** Hands this home's lamplight to the materials: call once it stands in its place. */
+  light(origin: THREE.Vector3) {
+    if (this.lamplight) placeLamps(this.mats.lamps, this.scene, this.lamplight, origin);
+  }
+
+  /**
+   * Draws the home's walls and joinery into the depth buffer first, for next to
+   * nothing, so nothing behind them is ever lit.
+   */
+  private layDepth() {
+    const m = this.depth;
+    const solids: THREE.Mesh[] = [];
+    this.root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      const mat = mesh.material as THREE.Material | undefined;
+      if (mesh.isMesh && !(o as THREE.InstancedMesh).isInstancedMesh && mat && BLOCKS.has(o.name)) solids.push(mesh);
     });
-    this.setLights(this.level);
+    for (const s of solids) {
+      const d = new THREE.Mesh(s.geometry, m);
+      d.position.copy(s.position);
+      d.quaternion.copy(s.quaternion);
+      d.scale.copy(s.scale);
+      d.renderOrder = -10;
+      d.raycast = () => {};
+      s.parent!.add(d);
+    }
   }
 
   private async loadModel(url: string) {
@@ -112,11 +108,6 @@ export class ResidenceInterior {
     gltf.scene.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.isMesh) m.castShadow = m.receiveShadow = true;
-      const light = o as THREE.PointLight;
-      if (light.isPointLight) {
-        light.userData.base = light.intensity;
-        this.lights.push(light);
-      }
     });
     this.root.add(gltf.scene);
   }
@@ -320,11 +311,11 @@ export class ResidenceInterior {
       const m = o as THREE.Mesh;
       if (m.isMesh) m.geometry.dispose();
     });
+    this.lamplight?.dispose();
+    this.depth.dispose();
   }
 
   setLights(level: number) {
-    this.level = level;
-    for (const l of this.lights) l.intensity = ((l.userData.base as number | undefined) ?? 0) * level;
+    this.mats.lamps.lampColor.value.set(LAMP).multiplyScalar(level);
   }
 }
-

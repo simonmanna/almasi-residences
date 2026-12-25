@@ -156,6 +156,7 @@ export function DigitalTwin() {
   const [touched, setTouched] = useState(false);
   const [sheet, setSheet] = useState<'none' | 'list' | 'card' | 'rooms'>('none');
   const [listOpen, setListOpen] = useState(false);
+  const [bound, setBound] = useState<RoomId | null>(null);
   const [guide, setGuide] = useState<{ step: number; of: number } | null>(null);
   const [sound, setSound] = useState(false);
   const deepLink = useRef<{ key: string | null; tour: boolean } | null>(null);
@@ -250,6 +251,7 @@ export function DigitalTwin() {
             fade: setFading,
             quality: setQuality,
             guide: setGuide,
+            heading: setBound,
             interacted: () => {
               setTouched(true);
               setCinematic(false);
@@ -502,6 +504,7 @@ export function DigitalTwin() {
               <span className={styles.hotspotLabel}>{h.label}</span>
             </button>
           ))}
+          <span ref={labelRef('mark:')} className={styles.floorMark} data-visible="false" />
           {tour.rooms.map((r) => (
             <button key={r.id} ref={labelRef(`room:${r.id}`)} className={styles.hotspot} data-visible="false" onClick={() => goRoom(r.id)}>
               <span className={styles.ring} />
@@ -774,6 +777,12 @@ export function DigitalTwin() {
           </button>
         )}
 
+        {inside && bound && !fading && (
+          <p key={bound} className={styles.walking} role="status">
+            Walking to {roomById(tour, bound).name}
+          </p>
+        )}
+
         {/* Cinematic caption. */}
         {caption && cinematic && <p className={styles.caption}>{caption}</p>}
 
@@ -941,7 +950,7 @@ export function DigitalTwin() {
         <ul className={styles.helpList}>
           <li><b>Orbit</b> Drag the building. Scroll or pinch to zoom. Arrow keys work too.</li>
           <li><b>Choose</b> Click any residence on the facade, a floor on the right, or a row in the list.</li>
-          <li><b>Step inside</b> Choose Tour on any residence: every home has its own. Rings lead from room to room.</li>
+          <li><b>Step inside</b> Choose Tour on any residence: every home has its own. Click anywhere, the floor, a sofa or an open door, and you are walked there; rings lead from room to room. Drag to look round on the way.</li>
           <li><b>Guided tour</b> Sit back and be walked through every room. Touch anything to take over.</li>
           <li><b>Walk</b> In Walk mode use W A S D, the arrow keys or the on-screen stick; drag to look.</li>
           <li><b>Dollhouse</b> See the whole home from above, then click a room to drop into it.</li>

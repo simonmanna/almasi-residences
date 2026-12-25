@@ -76,10 +76,32 @@ export class Bucket {
   build(
     group: THREE.Object3D,
     material: (key: string) => THREE.Material,
-    opts: { uvScale?: (key: string) => number | null; shadows?: (key: string) => { cast: boolean; receive: boolean } } = {},
+    opts: {
+      uvScale?: (key: string) => number | null;
+      shadows?: (key: string) => { cast: boolean; receive: boolean };
+      /** Keeps parts in different places as different meshes, so those out of view are not drawn. */
+      zone?: (x: number, z: number) => string;
+    } = {},
   ) {
     const meshes: THREE.Mesh[] = [];
+    const groups: [string, THREE.BufferGeometry[]][] = [];
     for (const [key, list] of this.parts) {
+      if (!opts.zone) {
+        groups.push([key, list]);
+        continue;
+      }
+      const zones = new Map<string, THREE.BufferGeometry[]>();
+      for (const g of list) {
+        g.computeBoundingBox();
+        const { min, max } = g.boundingBox!;
+        const z = opts.zone((min.x + max.x) / 2, (min.z + max.z) / 2);
+        const at = zones.get(z);
+        if (at) at.push(g);
+        else zones.set(z, [g]);
+      }
+      for (const l of zones.values()) groups.push([key, l]);
+    }
+    for (const [key, list] of groups) {
       const merged = mergeGeometries(list, false);
       list.forEach((g) => g.dispose());
       if (!merged) continue;
