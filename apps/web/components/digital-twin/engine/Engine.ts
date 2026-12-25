@@ -1260,7 +1260,7 @@ export class TwinEngine {
     if (!this.still) this.mats.tick(t);
     // The city's lights come on with the lamps, before the sky is fully dark.
     const p = this.atmosphere.current;
-    if (!this.still) this.landscape.update(t, Math.max(p.night, (p.lamp - 0.2) * 0.9), this.reducedMotion);
+    if (!this.still) this.landscape.update(t, Math.max(p.night, (p.lamp - 0.2) * 0.9), this.reducedMotion, this.camera.position, this.interior);
     // Indoors the low sun sits in the glazing; only lamps and the sun disc itself should bloom.
     this.bloom.strength = this.atmosphere.current.bloom * (this.interior ? 0.6 : 1);
     this.bloom.threshold = this.interior ? 5 : 2.2;

@@ -3,7 +3,7 @@ import { Bucket, instanced, palmGeometry, rand, shrubCore, shrubGeometry, treeGe
 import type { Materials } from './materials';
 import * as T from './textures';
 import { StreetMirror, wetRoad } from './reflection';
-import { roomPanel } from './rooms';
+import { atJunction, City, CITY_GROUND, STREETS, treeSpots } from './city';
 import { suv } from './vehicles';
 import { FOOTPRINT, STREET_FACE_Z } from '../../../lib/building-model';
 
@@ -19,18 +19,21 @@ const STREET = { walk: 25, kerb: 26.5, far: 37.9, farWalk: 39.4 } as const;
 const GATE = { x0: -6.2, x1: 4 } as const;
 
 const inSite = (x: number, z: number) => x > PLOT.x0 - 1.5 && x < PLOT.x1 + 1.5 && z > PLOT.z0 - 2 && z < STREET.walk;
-/** The houses next door, [x, z, width, depth, storeys]: illustrative, not surveyed. */
-const HOUSES = [
-  [38, 6, 12, 10, 2], [58, -14, 13, 11, 2], [36, -30, 11, 10, 2], [78, 8, 12, 11, 2], [-38, -8, 11, 11, 2], [-60, 6, 13, 11, 2],
-  [-44, -38, 12, 10, 2], [8, -52, 14, 10, 2], [-16, -60, 12, 11, 2], [64, -48, 13, 11, 2], [-84, -24, 12, 11, 2],
-  [-88, 56, 12, 10, 2], [2, 56, 14, 10, 1], [34, 55, 12, 10, 2], [66, 54, 13, 10, 2], [-62, 56, 13, 11, 1],
-] as const;
-const inHouse = (x: number, z: number) => HOUSES.some(([hx, hz, w, d]) => Math.abs(x - hx) < w / 2 + 2.6 && Math.abs(z - hz) < d / 2 + 2.6);
-/** Kept clear of trees and houses, so the building is seen whole from across the street; phones stand further back. */
+/** Kept clear of trees, so the building is seen whole from across the street; phones stand further back. */
 const inView = (x: number, z: number) => x > -54 && x < 22 && z > 14 && z < 78;
-const inStreet = (z: number) => z > STREET.walk - 1.5 && z < STREET.farWalk + 2.5;
+/** The residence's own planting and walls run this far along the street. */
+const FRONT = { x0: PLOT.x0 - 0.2, x1: PLOT.x1 + 0.2 } as const;
 
-/** Everything outside the building: grounds, street, gardens, and the hills of Kigali beyond. */
+/** The lie of the land beyond the city's flat middle. */
+const ridge = (x: number, z: number) => {
+  const a = Math.atan2(z, x);
+  const r = Math.hypot(x, z);
+  const k = Math.min(1, Math.max(0, r - 230) / 220);
+  const h = (Math.sin(a * 3 + 1.2) * 0.5 + 0.5) * 16 + (Math.sin(a * 7.3 + r * 0.01) * 0.5 + 0.5) * 10 + (Math.sin(a * 17 + 2) * 0.5 + 0.5) * 4;
+  return h * k * (1 + Math.max(0, r - 500) / 260) - 2;
+};
+
+/** Everything outside the building: grounds, street, gardens, the city around, and the hills of Kigali beyond. */
 export class Landscape {
   readonly near = new THREE.Group();
   readonly far = new THREE.Group();
@@ -39,19 +42,22 @@ export class Landscape {
   readonly road = new THREE.Group();
   readonly mirror = new StreetMirror(0.01);
   private cityLights!: THREE.Points;
-  private windows!: THREE.MeshStandardMaterial;
+  private city: City;
   private sway: { mesh: THREE.InstancedMesh; base: THREE.Matrix4[]; phase: number[] }[] = [];
 
   constructor(private mats: Materials) {
     this.near.name = 'landscape';
     this.far.name = 'hills';
+    this.city = new City((m, t) => this.mats.own(m, t), this.mats.get('frame'));
   }
 
   build(quality: 'high' | 'lite') {
     this.ground();
     this.street();
+    this.city.build(quality, ridge);
+    this.near.add(this.city.root);
+    this.foliage.push(this.city.root);
     this.gardens(quality);
-    this.neighbours();
     this.cars();
     this.hills(quality);
   }
@@ -69,8 +75,11 @@ export class Landscape {
         '#include <map_fragment>',
         `#include <map_fragment>
 vec3 broad = texture2D(map, vMapUv * 0.073 + 0.31).rgb; vec3 wide = texture2D(map, vMapUv * 0.0113).rgb;
-diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
-      );
+diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));
+vec2 plan = (vMapUv / 330.0 - 0.5) * vec2(1400.0, -1400.0);
+if (!(plan.x > ${FRONT.x0.toFixed(1)} && plan.x < ${FRONT.x1.toFixed(1)} && plan.y > ${PLOT.z0.toFixed(1)} && plan.y < ${STREET.walk.toFixed(1)})) diffuseColor.rgb = cityGround(plan, diffuseColor.rgb);`,
+      ).replace('#include <common>', `#include <common>\n${CITY_GROUND.head}`);
+      Object.assign(sh.uniforms, CITY_GROUND.uniforms);
     };
     const g = new THREE.Mesh(new THREE.CircleGeometry(700, 96).rotateX(-Math.PI / 2), this.mats.own(lawn, grass));
     g.position.y = -0.05;
@@ -113,9 +122,12 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
 
     const b = new Bucket();
     // A 1.5 m walkway either side of the asphalt.
-    b.box('paving', -450, -0.04, STREET.far, 450, 0.08, STREET.farWalk);
-    b.box('paving', -450, -0.04, STREET.walk, 450, 0.06, STREET.kerb);
-    for (let x = -300; x < 300; x += 7) b.box('paint-line', x, 0.011, mid - 0.06, x + 3.2, 0.016, mid + 0.06);
+    const cross = [-450, ...[...STREETS.x].sort((p, q) => p - q).flatMap((x) => [x - STREETS.half, x + STREETS.half]), 450];
+    for (let i = 0; i < cross.length; i += 2) {
+      b.box('paving', cross[i]!, -0.04, STREET.far, cross[i + 1]!, 0.08, STREET.farWalk);
+      b.box('paving', cross[i]!, -0.04, STREET.walk, cross[i + 1]!, 0.06, STREET.kerb);
+    }
+    for (let x = -300; x < 300; x += 7) if (!atJunction(x + 1.6, 1)) b.box('paint-line', x, 0.011, mid - 0.06, x + 3.2, 0.016, mid + 0.06);
     for (const z of [STREET.kerb + 0.55, STREET.far - 0.55]) b.box('paint-line', -300, 0.011, z - 0.05, 300, 0.016, z + 0.05);
     b.build(this.near, (k) => this.mats.get(k), { uvScale: (k) => (k === 'paving' ? 0.3 : null) });
 
@@ -127,6 +139,7 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
       for (const z of [STREET.kerb + 0.1, STREET.far - 0.1]) {
         // The kerb drops where the drive and the entrance meet the street.
         if (z < mid && ((i > DRIVE.x0 - 1 && i < DRIVE.x1) || (i > GATE.x0 && i < GATE.x1 - 1))) continue;
+        if (atJunction(i + 0.5, -1)) continue;
         (i % 2 ? white : black).push({ p: [i + 0.5, 0.09, z], s: 1 });
       }
     }
@@ -138,7 +151,7 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
     const arm = new THREE.BoxGeometry(1.2, 0.08, 0.12).translate(0.5, 5.95, 0);
     const lamps: { p: V3; s: number; ry: number }[] = [];
     // None stands between the opening view and the entrance.
-    for (const x of [-116, -96, -76, -56, -38, 20, 38, 56, 76, 96, 116]) lamps.push({ p: [x, 0, STREET.far + 0.9], s: 1, ry: Math.PI / 2 });
+    for (const x of [-132, -112, -94, -58, -38, 20, 38, 58, 96, 114, 134]) lamps.push({ p: [x, 0, STREET.far + 0.9], s: 1, ry: Math.PI / 2 });
     this.near.add(instanced(pole, this.mats.get('frame'), lamps));
     this.near.add(instanced(arm, this.mats.get('frame'), lamps));
     const head = new THREE.BoxGeometry(0.5, 0.06, 0.25).translate(0, 5.88, -1.05);
@@ -154,7 +167,7 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
 
   private gardens(quality: 'high' | 'lite') {
     rand(9001);
-    // Trees in the neighbouring gardens and along the street: full crowns nearby, lighter ones beyond.
+    // Trees along the streets and in the courts: full crowns nearby, lighter ones beyond.
     const high = quality === 'high';
     const kinds = [3, 11, 29].map((k) => ({ near: treeGeometry(k, high ? 620 : 420), far: treeGeometry(k, 110) }));
     type Tree = { p: V3; s: V3; ry: number; color: THREE.Color };
@@ -164,15 +177,7 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
       const warm = rand() * 0.16;
       trees.push({ p: [x, 0, z], s: [s, s * (0.92 + rand() * 0.25), s], ry: rand() * 6.28, color: new THREE.Color((0.86 + warm) * tint, 0.95 * tint, (0.78 - warm) * tint) });
     };
-    let guard = 0;
-    while (trees.length < (high ? 210 : 170) && guard++ < 4000) {
-      const x = (rand() - 0.5) * 230;
-      const z = (rand() - 0.5) * 210 - 10;
-      if (inSite(x, z) || inStreet(z) || inHouse(x, z) || inView(x, z)) continue;
-      plant(x, z, 2.7 + rand() * 2.3);
-    }
-    // A row behind the north boundary, so the building stands against green.
-    for (let x = PLOT.x0 - 2; x <= PLOT.x1 + 4; x += 7) plant(x + rand() * 2, PLOT.z0 - 4 - rand() * 2, 3 + rand());
+    for (const { x, z, s } of treeSpots(this.city, high ? 90 : 60, (x, z) => inSite(x, z) || inView(x, z))) plant(x, z, s);
     const canopyMat = this.mats.get('canopy');
     kinds.forEach((kind, k) => {
       for (const close of [true, false]) {
@@ -204,7 +209,7 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
     const hedges: { p: V3; s: V3; ry: number }[] = [];
     const flowers: { p: V3; s: V3; ry: number }[] = [];
     const open = (x: number) => (x > GATE.x0 && x < GATE.x1) || (x > DRIVE.x0 - 0.6 && x < DRIVE.x1 + 0.6);
-    for (let x = -60; x <= 60; x += 0.95) {
+    for (let x = FRONT.x0 + 0.6; x <= FRONT.x1 - 0.4; x += 0.95) {
       if (open(x)) continue;
       clipped.push({ p: [x, 0.42, PLOT.z1 - 0.5], s: [0.62, 0.5, 0.46], ry: rand() > 0.5 ? Math.PI : 0 });
     }
@@ -222,12 +227,11 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
       const s = 0.6 + rand() * 0.8;
       (rand() > 0.8 ? flowers : hedges).push({ p: [x, 0.05, PLOT.z0 + 0.8 + rand() * 2], s: [s, s * 0.8, s], ry: rand() * 6 });
     }
-    // The neighbours' gardens, beyond the boundary walls.
-    for (let i = 0; i < 60; i++) {
-      const side = i % 2 ? 1 : -1;
-      const x = side > 0 ? PLOT.x1 + 2 + rand() * 20 : PLOT.x0 - 2 - rand() * 20;
-      const s = 0.6 + rand() * 0.9;
-      (rand() > 0.9 ? flowers : hedges).push({ p: [x, 0.05, PLOT.z0 + rand() * (PLOT.z1 - PLOT.z0)], s: [s, s * 0.8, s], ry: rand() * 6 });
+    // The embassy's garden to the north, and beds along the lanes either side.
+    for (let i = 0; i < 46; i++) {
+      const [x, z] = i % 3 ? [-18 + rand() * 50, -32.6 - rand() * 2.2] : i % 2 ? [PLOT.x1 + 1.4 + rand(), PLOT.z0 + rand() * 36] : [PLOT.x0 - 1.6 - rand(), PLOT.z0 + rand() * 36];
+      const s = 0.6 + rand() * 0.6;
+      (rand() > 0.85 ? flowers : hedges).push({ p: [x, 0.05, z], s: [s, s * 0.8, s], ry: rand() * 6 });
     }
     // Each kind of planting is leaves over a dark heart.
     const core = shrubCore();
@@ -242,8 +246,8 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
     }
     // Grass grows ragged where the lawn meets the wall and the walkway.
     const tufts: { p: V3; s: number; ry: number }[] = [];
-    for (let i = 0; i < (high ? 2600 : 1400); i++) {
-      const x = (rand() - 0.5) * 100;
+    for (let i = 0; i < (high ? 1200 : 700); i++) {
+      const x = FRONT.x0 + rand() * (FRONT.x1 - FRONT.x0);
       const z = PLOT.z1 + 0.2 + Math.pow(rand(), 1.4) * (STREET.walk - PLOT.z1 - 0.3);
       if (open(x) || (x > PLOT.x0 && x < DRIVE.x0)) continue;
       tufts.push({ p: [x, -0.05, z], s: 0.7 + rand() * 0.8, ry: rand() * 6 });
@@ -273,7 +277,7 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
     b.rounded('teak', [GATE.x1 + 2.2, 0.45, PLOT.z1 - 1.5], [1.8, 0.08, 0.5], 0.02);
     b.rounded('stone', [GATE.x1 + 2.2, 0.2, PLOT.z1 - 1.5], [1.4, 0.4, 0.35], 0.04);
     // A low wall along the street, with piers at the entrance and at the drive.
-    for (const [x0, x1] of [[-60, GATE.x0], [GATE.x1, DRIVE.x0 - 0.6], [DRIVE.x1 + 0.6, 60]] as const) b.box('stone', x0, 0, PLOT.z1 - 0.1, x1, 0.55, PLOT.z1 + 0.15);
+    for (const [x0, x1] of [[FRONT.x0, GATE.x0], [GATE.x1, DRIVE.x0 - 0.6]] as const) b.box('stone', x0, 0, PLOT.z1 - 0.1, x1, 0.55, PLOT.z1 + 0.15);
     for (const x of [GATE.x0 - 0.4, GATE.x1 + 0.4, DRIVE.x0 - 1, DRIVE.x1 + 1]) b.rounded('plaster', [x, 1.2, PLOT.z1], [0.8, 2.4, 0.8], 0.06);
     b.build(this.near, (k) => this.mats.get(k), { uvScale: () => 0.4 });
   }
@@ -286,38 +290,6 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
     b.build(this.near, (k) => this.mats.get(k));
   }
 
-  /** The houses next door: white walls, clay roofs, lamps lit behind their windows. */
-  private neighbours() {
-    const b = new Bucket();
-    for (const [x, z, w, d, storeys] of HOUSES) {
-      const h = storeys * 3.1;
-      b.box('plaster', x - w / 2, -0.1, z - d / 2, x + w / 2, h, z + d / 2);
-      b.box('slab', x - w / 2 - 0.5, h, z - d / 2 - 0.5, x + w / 2 + 0.5, h + 0.18, z + d / 2 + 0.5);
-      const roof = new THREE.CylinderGeometry(0.28, 1, 1, 4, 1).rotateY(Math.PI / 4).toNonIndexed();
-      roof.computeVertexNormals();
-      roof.scale((w / 2 + 0.55) * Math.SQRT2, d * 0.22, (d / 2 + 0.55) * Math.SQRT2);
-      roof.translate(x, h + 0.18 + d * 0.11, z);
-      b.add('clay', roof);
-      // Windows on the sides that face the street and the building.
-      const inward = x > 0 ? -1 : 1;
-      for (let s = 0; s < storeys; s++) {
-        const y = s * 3.1 + 1.55;
-        for (let i = 0; i < 3; i++) {
-          const wx = x - w / 2 + (w * (i + 0.5)) / 3;
-          b.box('frame', wx - 0.9, y - 0.85, z + d / 2, wx + 0.9, y + 0.85, z + d / 2 + 0.03);
-          b.add('room', roomPanel(1.66, 1.56, 0.8).translate(wx, y, z + d / 2 + 0.04));
-        }
-        for (let i = 0; i < 2; i++) {
-          const wz = z - d / 2 + (d * (i + 0.5)) / 2;
-          const face = x + (inward * w) / 2;
-          b.box('frame', Math.min(face, face + inward * 0.03), y - 0.85, wz - 0.8, Math.max(face, face + inward * 0.03), y + 0.85, wz + 0.8);
-          b.add('room', roomPanel(1.46, 1.56, 0.8).rotateY((inward * Math.PI) / 2).translate(face + inward * 0.04, y, wz));
-        }
-      }
-    }
-    b.build(this.near, (k) => this.mats.get(k), { uvScale: (k) => (k === 'plaster' || k === 'slab' ? 0.3 : null), shadows: (k) => ({ cast: k !== 'room' && k !== 'frame', receive: k !== 'room' }) });
-  }
-
   /** Rolling hills with a scatter of the city on them; lights come on at night. */
   private hills(quality: 'high' | 'lite') {
     const seg = quality === 'high' ? 200 : 120;
@@ -327,22 +299,15 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
     const colors = new Float32Array(p.count * 3);
     const near = new THREE.Color('#34472F');
     const far = new THREE.Color('#5D6B5B');
-    const ridge = (x: number, z: number) => {
-      const a = Math.atan2(z, x);
-      const r = Math.hypot(x, z);
-      const k = Math.min(1, (r - 230) / 220);
-      const h =
-        (Math.sin(a * 3 + 1.2) * 0.5 + 0.5) * 16 +
-        (Math.sin(a * 7.3 + r * 0.01) * 0.5 + 0.5) * 10 +
-        (Math.sin(a * 17 + 2) * 0.5 + 0.5) * 4;
-      return h * k * (1 + Math.max(0, r - 500) / 260) - 2;
-    };
+    const earth = new THREE.Color('#8A7C6C');
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i);
       const z = p.getZ(i);
       const y = ridge(x, z);
       p.setY(i, y);
-      const c = near.clone().lerp(far, Math.min(1, (Math.hypot(x, z) - 230) / 700));
+      // Streets and yards show between the trees as far as the city goes.
+      const town = (0.35 + 0.3 * Math.sin(x * 0.09) * Math.sin(z * 0.11)) * Math.max(0, 1 - (Math.hypot(x, z) - 230) / 520);
+      const c = near.clone().lerp(earth, town).lerp(far, Math.min(1, Math.max(0, Math.hypot(x, z) - 230) / 700));
       colors.set([c.r, c.g, c.b], i * 3);
     }
     g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -352,40 +317,21 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
     hills.receiveShadow = false;
     this.far.add(hills);
 
-    // Distant buildings, white boxes that catch the sun; their windows glow after dark.
     rand(31337);
     const count = quality === 'high' ? 900 : 450;
-    const boxes: { p: V3; s: V3; ry: number }[] = [];
+    // Lamps scattered over the hills, among the windows.
     const lights: number[] = [];
-    let guard = 0;
-    while (boxes.length < count && guard++ < 20000) {
+    for (let i = 0; i < count; i++) {
       const a = rand() * Math.PI * 2;
-      const r = 240 + Math.pow(rand(), 0.8) * 380;
-      const x = Math.cos(a) * r;
-      const z = Math.sin(a) * r;
-      // Kigali spreads over the hills to the south and west; keep the view to the north greener.
-      if (z < -100 && rand() > 0.35) continue;
-      const y = ridge(x, z);
-      const w = 4 + rand() * 6;
-      const h = 3 + rand() * (rand() > 0.95 ? 22 : 7);
-      boxes.push({ p: [x, y + h / 2 - 3, z], s: [w, h, 4 + rand() * 6], ry: rand() * 3 });
-      for (let k = 0; k < 3; k++) lights.push(x + (rand() - 0.5) * w, y + rand() * h, z + (rand() - 0.5) * w);
+      const r = 250 + Math.pow(rand(), 0.8) * 420;
+      const [x, z] = [Math.cos(a) * r, Math.sin(a) * r];
+      lights.push(x, ridge(x, z) + 3 + rand() * 4, z);
     }
-    this.windows = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.95, emissive: '#FFB86B', emissiveIntensity: 0 });
-    this.mats.own(this.windows);
-    const walls = ['#D9D2C6', '#C9BBA6', '#B9B4AC', '#D2B79A', '#E4DFD6'].map((h) => new THREE.Color(h));
-    const roofs = ['#8C5140', '#A2664C', '#75665C', '#6E4236'].map((h) => new THREE.Color(h));
-    this.far.add(instanced(new THREE.BoxGeometry(1, 1, 1), this.windows, boxes.map((x) => ({ ...x, color: walls[Math.floor(rand() * walls.length)]! })), false));
-    const hip = new THREE.CylinderGeometry(0.2, 0.78, 1, 4, 1).rotateY(Math.PI / 4).toNonIndexed();
-    hip.computeVertexNormals();
-    this.far.add(
-      instanced(hip, this.mats.get('clayFar'), boxes.map((x) => ({ p: [x.p[0], x.p[1] + x.s[1] / 2 + 0.8, x.p[2]] as V3, s: [x.s[0], 1.6, x.s[2]] as V3, ry: x.ry, color: roofs[Math.floor(rand() * roofs.length)]! })), false),
-    );
     // Trees between the houses, too far off to be more than their colour.
     const blob = new THREE.IcosahedronGeometry(1, 0);
     blob.setAttribute('normal', blob.attributes.position!.clone());
     const green: { p: V3; s: V3; color: THREE.Color }[] = [];
-    for (let i = 0; i < count * 10; i++) {
+    for (let i = 0; i < count * 9; i++) {
       const a = rand() * Math.PI * 2;
       const r = 235 + Math.pow(rand(), 0.8) * 420;
       const x = Math.cos(a) * r;
@@ -418,10 +364,10 @@ diffuseColor.rgb *= 0.45 + dot(broad, vec3(1.7)) + dot(wide, vec3(0.9));`,
   }
 
   /** Night 0…1 turns on the city; t drives the breeze in the palms. */
-  update(t: number, night: number, reducedMotion: boolean) {
+  update(t: number, night: number, reducedMotion: boolean, from: THREE.Vector3, indoors: boolean) {
+    this.city.update(from, !indoors, night);
     (this.cityLights.material as THREE.PointsMaterial).opacity = Math.min(1, night * 1.2);
     this.cityLights.visible = night > 0.02;
-    this.windows.emissiveIntensity = night * 0.06;
     if (reducedMotion || !this.sway.length) return;
     const r = new THREE.Matrix4();
     const m = new THREE.Matrix4();

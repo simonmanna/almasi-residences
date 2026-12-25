@@ -85,8 +85,11 @@ a floor can lift away and fade on its own.
 - **Windows** — `engine/rooms.ts` draws a furnished, lit room behind each pane in the shader, with true depth as
   the view moves and no geometry.
 - **The road** — `engine/reflection.ts` mirrors the building in the wet asphalt.
-- **Planting** — trees, palms, shrubs and hedges are cards of photographed leaves (`engine/geometry.ts`). Trees and
-  houses are kept out of the opening view (`inView` in `engine/landscape.ts`).
+- **Planting** — trees, palms, shrubs and hedges are cards of photographed leaves (`engine/geometry.ts`). Trees are
+  kept out of the opening view (`inView` in `engine/landscape.ts`).
+- **The city** — `engine/city.ts` sets the plot in a street grid of offices, shops, a hotel and an embassy, with the hills
+  built up behind. All the buildings are one draw call: the shader lays out storeys, glass and lit rooms from metres
+  along the wall. Any building between the visitor and the residence sinks out of the way, except seen from indoors.
 - **Camera** — an opening fly-in to the street view of the brochure render, a damped orbit that carries on after a
   drag and settles, eased flights between places and floors. It does not drift on its own, so the still can
   develop. `prefers-reduced-motion` makes every move immediate.
@@ -114,8 +117,10 @@ each place and save the frame.
 | `frond` | Drawn for this page |
 
 The facade's finishes follow `public/media/twin/exterior.png`, except its rounded balcony frames: every front
-balcony is a plain slab with a glass rail, at the owner's request. The neighbouring houses,
-the hills and the car are illustrative, not a survey of Kimihurura.
+balcony is a plain slab with a glass rail, at the owner's request. The city around,
+its businesses, the hills and the cars are illustrative, not a survey of Kimihurura. Three things stand in their true
+direction, brought closer: the embassy to the north, the Convention Centre's dome to the east, downtown to the west.
+Neighbours on the north and west are kept low so the homes keep their outlook.
 
 `public/models/almasi/*.glb` and `blender/` belong to an earlier version of this page and are not loaded.
 A residence can still be given its own GLB interior: set `model` on its scene in `lib/digital-twin.ts`.
